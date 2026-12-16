@@ -4,8 +4,9 @@
 #include <QPointer>
 #include <QQmlComponent>
 #include <QQmlContext>
-#include <QQmlPropertyMap>
 #include <QSet>
+
+#include <memory>
 
 #include "modelsyncedcontainer.h"
 
@@ -59,9 +60,11 @@ private slots:
 private:
     struct Entry {
         std::unique_ptr<QObject> proxy;
-        QQmlPropertyMap* rowData = nullptr;
+        QObject* rowData = nullptr;
         QQmlContext* context = nullptr;
     };
+
+    QObject* createRowData(QQmlEngine* engine) const;
 
     void initRoles();
     void updateRoleNames();
@@ -80,6 +83,9 @@ private:
 
     QHash<int, QByteArray> m_roleNames;
     QSet<int> m_exposedRolesSet;
+
+    // Type of the "model" object shared by all rows, created on first use.
+    mutable std::unique_ptr<QQmlComponent> m_rowDataComponent;
 
     mutable ModelSyncedContainer<Entry> m_container;
 };
