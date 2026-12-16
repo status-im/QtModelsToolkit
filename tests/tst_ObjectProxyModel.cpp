@@ -6,6 +6,8 @@
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
+#include <QQmlPropertyMap>
+#include <QStandardItemModel>
 
 #include <memory>
 
@@ -755,6 +757,68 @@ private slots:
         QEventLoop().processEvents();
         QCOMPARE(signalsSpy.count(), 5);
         QCOMPARE(signalsSpy.dataChangedSpy.count(), 5);
+    }
+
+    void rowDataTypeTest_data() {
+        QTest::addColumn<QByteArray>("role");
+        QTest::addColumn<bool>("propertyMap");
+
+        QTest::newRow("regular") << QByteArray("balance") << false;
+        QTest::newRow("id") << QByteArray("id") << false;
+        QTest::newRow("upper case") << QByteArray("Balance") << true;
+        QTest::newRow("keyword") << QByteArray("default") << true;
+        QTest::newRow("not identifier") << QByteArray("my-role") << true;
+    }
+
+    void rowDataTypeTest() {
+        QFETCH(QByteArray, role);
+        QFETCH(bool, propertyMap);
+
+        QQmlEngine engine;
+        QQmlComponent delegate(&engine);
+        delegate.setData(R"(
+            import QtQml 2.15
+            QtObject {
+                readonly property var value: model[")" + role + R"("]
+                readonly property int row: model.index
+                readonly property QtObject rowData: model
+            }
+        )", QUrl());
+
+        QObject first, second;
+        QStandardItemModel source;
+        source.setItemRoleNames({{ Qt::UserRole, role }});
+
+        for (int i = 0; i < 2; i++) {
+            source.appendRow(new QStandardItem);
+            source.setData(source.index(i, 0), QVariant::fromValue(&first), Qt::UserRole);
+        }
+
+        ObjectProxyModel model;
+        model.setSourceModel(&source);
+        model.setDelegate(&delegate);
+        model.setExpectedRoles({ QString::fromUtf8(role) });
+        model.setExposedRoles({ QStringLiteral("value") });
+
+        auto proxy = model.proxyObject(1);
+        QVERIFY(proxy);
+        auto rowData = proxy->property("rowData").value<QObject*>();
+        QCOMPARE(qobject_cast<QQmlPropertyMap*>(rowData) != nullptr, propertyMap);
+        QCOMPARE(proxy->property("value").value<QObject*>(), &first);
+        QCOMPARE(proxy->property("row").toInt(), 1);
+
+        QSignalSpy spy(proxy, SIGNAL(valueChanged()));
+
+        // the same object reported as changed must not re-trigger bindings
+        emit source.dataChanged(source.index(1, 0), source.index(1, 0));
+        QCOMPARE(spy.count(), 0);
+
+        source.setData(source.index(1, 0), QVariant::fromValue(&second), Qt::UserRole);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(proxy->property("value").value<QObject*>(), &second);
+
+        source.removeRow(0);
+        QCOMPARE(proxy->property("row").toInt(), 0);
     }
 };
 

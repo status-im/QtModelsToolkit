@@ -4,8 +4,26 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlProperty>
+#include <QQmlPropertyMap>
+#include <QRegularExpression>
 
 namespace qtmt {
+
+namespace {
+
+void setRowValue(QObject* rowData, const QByteArray& name, const QVariant& value)
+{
+    if (auto map = qobject_cast<QQmlPropertyMap*>(rowData)) {
+        map->insert(QString::fromUtf8(name), value);
+        return;
+    }
+
+    // "var" properties notify also when the same object is assigned again
+    if (rowData->property(name) != value)
+        rowData->setProperty(name, value);
+}
+
+} // unnamed namespace
 
 /*!
     \qmltype ObjectProxyModel
@@ -143,8 +161,8 @@ void ObjectProxyModel::setSourceModel(QAbstractItemModel* model)
             while (i.hasNext()) {
                 i.next();
 
-                rowData->insert(i.value(),
-                                model->data(model->index(idx, 0), i.key()));
+                setRowValue(rowData, i.value(),
+                            model->data(model->index(idx, 0), i.key()));
             }
         }
     });
@@ -180,6 +198,7 @@ void ObjectProxyModel::setDelegate(QQmlComponent* delegate)
         return;
 
     m_delegate = delegate;
+    m_rowDataComponent.reset(); // engine may differ
     emit delegateChanged();
 
     emitAllDataChanged();
@@ -265,20 +284,19 @@ QObject* ObjectProxyModel::proxyObject(int index) const
                              ? creationContext : m_delegate->engine()->rootContext();
 
     auto context = new QQmlContext(parentContext);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
-    auto rowData = QQmlPropertyMap::create(context);
-#else
-    auto rowData = new QQmlPropertyMap(context);
-#endif
+    auto rowData = createRowData(m_delegate->engine());
+    rowData->setParent(context);
+
     auto model = sourceModel();
 
     QHashIterator i(m_expectedRoleNames);
     while (i.hasNext()) {
         i.next();
-        rowData->insert(i.value(), model->data(model->index(index, 0), i.key()));
+        setRowValue(rowData, i.value(),
+                    model->data(model->index(index, 0), i.key()));
     }
 
-    rowData->insert(QStringLiteral("index"), index);
+    setRowValue(rowData, QByteArrayLiteral("index"), index);
     context->setContextProperty(QStringLiteral("model"), rowData);
 
     QObject* instance = m_delegate->create(context);
@@ -296,6 +314,51 @@ QObject* ObjectProxyModel::proxyObject(int index) const
     entry.rowData = rowData;
 
     return instance;
+}
+
+/*
+    Creates the object exposed to the delegate as "model". QQmlPropertyMap builds
+    its own meta-object in every instance, which dominates memory usage and
+    creation time of a row. A QML type generated from role names is compiled once
+    and shared by all rows. QQmlPropertyMap is used only for role names that are
+    not valid QML property names.
+*/
+QObject* ObjectProxyModel::createRowData(QQmlEngine* engine) const
+{
+    if (!m_rowDataComponent) {
+        static const QRegularExpression identifier(
+                    QStringLiteral("\\A[a-z_][A-Za-z0-9_]*\\z"));
+
+        QSet<QByteArray> names(m_expectedRoleNames.cbegin(),
+                               m_expectedRoleNames.cend());
+        names.insert(QByteArrayLiteral("index"));
+
+        QByteArray source = "import QtQml 2.15\nQtObject {\n";
+        bool valid = true;
+
+        for (const auto& name : std::as_const(names)) {
+            valid = valid && identifier.match(QString::fromUtf8(name)).hasMatch();
+            source += "property var " + name + "\n";
+        }
+
+        source += "}\n";
+
+        m_rowDataComponent = std::make_unique<QQmlComponent>(engine);
+
+        if (valid)
+            m_rowDataComponent->setData(source, {});
+    }
+
+    if (m_rowDataComponent->isReady()) {
+        if (auto object = m_rowDataComponent->create(engine->rootContext()))
+            return object;
+    }
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
+    return QQmlPropertyMap::create();
+#else
+    return new QQmlPropertyMap;
+#endif
 }
 
 void ObjectProxyModel::resetInternalData()
@@ -343,6 +406,7 @@ void ObjectProxyModel::initRoles()
 void ObjectProxyModel::updateRoleNames()
 {
     m_roleNames.clear();
+    m_rowDataComponent.reset();
 
     if (sourceModel() == nullptr)
         return;
@@ -389,7 +453,7 @@ void ObjectProxyModel::updateIndexes(int from, int to)
         auto& entry = m_container[i];
 
         if (entry.proxy)
-            entry.rowData->insert(QStringLiteral("index"), i);
+            setRowValue(entry.rowData, QByteArrayLiteral("index"), i);
     }
 }
 
