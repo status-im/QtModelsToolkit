@@ -536,7 +536,7 @@ void ConcatModel::initializeIfNotEmpty(bool asReset)
 
 std::pair<SourceModel*, int> ConcatModel::sourceForIndex(int index) const
 {
-    if (index < 0)
+    if (index < 0 || !m_initialized)
         return {};
 
     int rowCount = 0;

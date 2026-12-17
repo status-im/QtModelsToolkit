@@ -225,6 +225,39 @@ private slots:
         QCOMPARE(model.fromSourceRow(sourceModel3, 4), -1);
     }
 
+    void rowsMappingBeforeInitializationTest()
+    {
+        TestModel sourceModel(QList<QString>{ "name" });
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source;
+        source.setModel(&sourceModel);
+        sources.append(&sources, &source);
+
+        auto verifyNoMapping = [&] {
+            QCOMPARE(model.sourceModelRow(0), -1);
+            QCOMPARE(model.sourceModel(0), nullptr);
+            QCOMPARE(model.fromSourceRow(&sourceModel, 0), -1);
+        };
+
+        // before completion, both for empty and non-empty source model
+        verifyNoMapping();
+        sourceModel.append({ "A" });
+        verifyNoMapping();
+        sourceModel.remove(0);
+
+        model.componentComplete();
+        verifyNoMapping();
+
+        sourceModel.append({ "A" });
+
+        QCOMPARE(model.sourceModelRow(0), 0);
+        QCOMPARE(model.sourceModel(0), &sourceModel);
+        QCOMPARE(model.fromSourceRow(&sourceModel, 0), 0);
+    }
+
     void settingPropagateResetTest()
     {
         ConcatModel model;
