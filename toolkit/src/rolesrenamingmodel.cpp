@@ -171,8 +171,17 @@ QHash<int, QByteArray> RolesRenamingModel::remap(
 
     QHash<QString, RoleRename*> renameMap;
 
-    for (const auto rename : m_mapping)
+    for (const auto rename : m_mapping) {
+        if (rename->from().isEmpty() || rename->to().isEmpty()) {
+            qWarning().nospace()
+                    << "RolesRenamingModel: mapping from " << rename->from()
+                    << " to " << rename->to() << " is ignored, both names must "
+                       "be set before fetching role names!";
+            continue;
+        }
+
         renameMap.insert(rename->from(), rename);
+    }
 
     QHash<int, QByteArray> remapped;
     remapped.reserve(roles.size());
