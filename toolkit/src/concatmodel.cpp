@@ -453,6 +453,12 @@ void ConcatModel::componentComplete()
                 initRolesMapping(i, model);
 
                 endInsertRows();
+            } else {
+                initRolesMapping(i, model);
+
+                // roles of an empty model may be not complete yet, the mapping
+                // must be refreshed on the first insertion
+                m_rolesMappingInitializationFlags[i] = false;
             }
 
             connectModelSlots(i, model);

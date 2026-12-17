@@ -1347,6 +1347,99 @@ private slots:
         QCOMPARE(model.data(model.index(6, 0), roleForName(roles, "value")), 43);
     }
 
+    // Roles of the replacement have different ids than roles of the previous
+    // model, rows are added later.
+    void replacingModelWithEmptyOneTest_data()
+    {
+        QTest::addColumn<bool>("throughNull");
+
+        QTest::newRow("directly") << false;
+        QTest::newRow("through null") << true;
+    }
+
+    void replacingModelWithEmptyOneTest()
+    {
+        QFETCH(bool, throughNull);
+
+        TestModel sourceModel1({
+            { "name", { "A", "B" }},
+            { "key", { "1", "2" }}
+        });
+        TestModel sourceModel2({
+            { "name", { "C" }},
+            { "key", { "3" }}
+        });
+        TestModel replacement(QList<QString>{ "key", "other", "name" });
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source1, source2;
+        source1.setModel(&sourceModel1);
+        source2.setModel(&sourceModel2);
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+
+        model.componentComplete();
+
+        QAbstractItemModelTester tester(&model);
+        auto roles = model.roleNames();
+
+        if (throughNull)
+            source2.setModel(nullptr);
+
+        source2.setModel(&replacement);
+        QCOMPARE(model.rowCount(), 2);
+
+        replacement.append({ "4", "x", "D" });
+
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.data(model.index(2), roleForName(roles, "name")), "D");
+        QCOMPARE(model.data(model.index(2), roleForName(roles, "key")), "4");
+
+        QSignalSpy dataChangedSpy(&model, &ConcatModel::dataChanged);
+        replacement.update(0, 2, "E");
+
+        QCOMPARE(dataChangedSpy.count(), 1);
+        QCOMPARE(dataChangedSpy.at(0).at(2).value<QVector<int>>(),
+                 { roleForName(roles, "name") });
+    }
+
+    // Roles of the replacement are available after the first insertion
+    void replacingModelWithEmptyOneWithoutRolesTest()
+    {
+        TestModel sourceModel1({
+            { "name", { "A", "B" }},
+            { "key", { "1", "2" }}
+        });
+        TestModel sourceModel2({
+            { "name", { "C" }},
+            { "key", { "3" }}
+        });
+        TestModel replacement;
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source1, source2;
+        source1.setModel(&sourceModel1);
+        source2.setModel(&sourceModel2);
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+
+        model.componentComplete();
+
+        QAbstractItemModelTester tester(&model);
+        auto roles = model.roleNames();
+
+        source2.setModel(&replacement);
+        replacement.appendAndInitRoles({{ "key", { "4" }}, { "name", { "D" }}});
+
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.data(model.index(2), roleForName(roles, "name")), "D");
+        QCOMPARE(model.data(model.index(2), roleForName(roles, "key")), "4");
+    }
+
     void deletingModelsTest()
     {
         QQmlEngine engine;
