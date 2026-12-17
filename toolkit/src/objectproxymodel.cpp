@@ -7,6 +7,9 @@
 #include <QQmlPropertyMap>
 #include <QRegularExpression>
 
+#include <algorithm>
+#include <utility>
+
 namespace qtmt {
 
 namespace {
@@ -24,6 +27,32 @@ void setRowValue(QObject* rowData, const QByteArray& name, const QVariant& value
 }
 
 } // unnamed namespace
+
+/*
+    Receiver of notifications from a single row object. With one receiver shared
+    by all rows the changed one would have to be identified by QObject::sender(),
+    whose cost is linear in the number of connections.
+*/
+class RowChangeTracker : public QObject
+{
+    Q_OBJECT
+
+public:
+    explicit RowChangeTracker(ObjectProxyModel* model) : m_model(model) {}
+
+    bool takeChanged() { return std::exchange(m_changed, false); }
+
+public slots:
+    void onChanged()
+    {
+        m_changed = true;
+        m_model->queueDataChanged();
+    }
+
+private:
+    ObjectProxyModel* m_model;
+    bool m_changed = false;
+};
 
 /*!
     \qmltype ObjectProxyModel
@@ -84,6 +113,8 @@ ObjectProxyModel::ObjectProxyModel(QObject* parent)
     : QIdentityProxyModel{parent}
 {
 }
+
+ObjectProxyModel::~ObjectProxyModel() = default;
 
 QVariant ObjectProxyModel::data(const QModelIndex& index, int role) const
 {
@@ -311,16 +342,19 @@ QObject* ObjectProxyModel::proxyObject(int index) const
     QObject* instance = m_delegate->create(context);
     context->setParent(instance);
 
+    auto tracker = std::make_unique<RowChangeTracker>(
+                const_cast<ObjectProxyModel*>(this));
+
     for (auto& exposedRole : m_exposedRoles) {
         QQmlProperty prop(instance, exposedRole, m_delegate->engine());
 
-        prop.connectNotifySignal(const_cast<ObjectProxyModel*>(this),
-                                 SLOT(onCustomRoleChanged()));
+        prop.connectNotifySignal(tracker.get(), SLOT(onChanged()));
     }
 
     entry.proxy.reset(instance);
     entry.context = context;
     entry.rowData = rowData;
+    entry.tracker = std::move(tracker);
 
     return instance;
 }
@@ -378,18 +412,51 @@ void ObjectProxyModel::resetInternalData()
     m_dataChangedQueued = false;
 }
 
-void ObjectProxyModel::onCustomRoleChanged()
+void ObjectProxyModel::queueDataChanged()
 {
     if (!m_dataChangedQueued) {
         m_dataChangedQueued = true;
-        QMetaObject::invokeMethod(this, "emitAllDataChanged",
+        QMetaObject::invokeMethod(this, "emitQueuedDataChanged",
                                   Qt::QueuedConnection);
     }
 }
 
-void ObjectProxyModel::emitAllDataChanged()
+void ObjectProxyModel::emitQueuedDataChanged()
 {
     m_dataChangedQueued = false;
+
+    if (m_exposedRolesSet.isEmpty())
+        return;
+
+    const auto count = std::min(rowCount(), static_cast<int>(m_container.size()));
+    int first = -1;
+    int last = -1;
+
+    for (int i = 0; i < count; i++) {
+        auto& tracker = m_container[i].tracker;
+
+        if (!tracker || !tracker->takeChanged())
+            continue;
+
+        if (first == -1)
+            first = i;
+
+        last = i;
+    }
+
+    if (first == -1)
+        return;
+
+    QVector<int> roles(m_exposedRolesSet.cbegin(),
+                       m_exposedRolesSet.cend());
+
+    // Single range covering all changed rows instead of a signal per row, to not
+    // trigger e.g. sorting in attached proxies multiple times.
+    emit this->dataChanged(index(first, 0), index(last, 0), roles);
+}
+
+void ObjectProxyModel::emitAllDataChanged()
+{
     auto count = rowCount();
 
     if (count == 0)
@@ -496,3 +563,5 @@ QHash<int, QByteArray> ObjectProxyModel::findExpectedRoles(
 }
 
 } // namespace qtmt
+
+#include "objectproxymodel.moc"

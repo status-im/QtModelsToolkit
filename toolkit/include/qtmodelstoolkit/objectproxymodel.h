@@ -14,6 +14,8 @@ class QQmlEngine;
 
 namespace qtmt {
 
+class RowChangeTracker;
+
 class ObjectProxyModel : public QIdentityProxyModel
 {
     Q_OBJECT
@@ -29,6 +31,7 @@ class ObjectProxyModel : public QIdentityProxyModel
 
 public:
     explicit ObjectProxyModel(QObject* parent = nullptr);
+    ~ObjectProxyModel() override;
 
     QVariant data(const QModelIndex& index, int role) const override;
     void setSourceModel(QAbstractItemModel* sourceModel) override;
@@ -58,17 +61,23 @@ protected slots:
 #endif
 
 private slots:
-    void onCustomRoleChanged();
-    void emitAllDataChanged();
+    void emitQueuedDataChanged();
 
 private:
     struct Entry {
         std::unique_ptr<QObject> proxy;
         QObject* rowData = nullptr;
         QQmlContext* context = nullptr;
+        std::unique_ptr<RowChangeTracker> tracker;
     };
 
+    friend class RowChangeTracker;
+
+    void queueDataChanged();
+
     QObject* createRowData(QQmlEngine* engine) const;
+
+    void emitAllDataChanged();
 
     void initRoles();
     void updateRoleNames();

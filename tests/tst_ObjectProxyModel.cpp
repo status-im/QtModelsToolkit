@@ -342,8 +342,7 @@ private slots:
         QCOMPARE(signalsSpy.dataChangedSpy.count(), 1);
 
         QCOMPARE(signalsSpy.dataChangedSpy.at(0).at(0), model.index(0, 0));
-        QCOMPARE(signalsSpy.dataChangedSpy.at(0).at(1),
-                 model.index(model.rowCount() - 1, 0));
+        QCOMPARE(signalsSpy.dataChangedSpy.at(0).at(1), model.index(0, 0));
 
         QVector<int> expectedChangedRoles = { roleForName(roles, "extraValue") };
         QCOMPARE(signalsSpy.dataChangedSpy.at(0).at(2).value<QVector<int>>(),
@@ -884,6 +883,67 @@ private slots:
 
         item->setData(2, BalanceRole);
         QCOMPARE(proxy->property("label").toString(), QStringLiteral("a 2"));
+    }
+
+    void exposedRoleChangeRangeTest() {
+        QQmlEngine engine;
+        QQmlComponent delegate(&engine);
+        delegate.setData(R"(
+            import QtQml 2.15
+            QtObject {
+                property int extraValue: 0
+            }
+        )", QUrl());
+
+        ListModelWrapper sourceModel(engine, R"([
+            { "name": "0" }, { "name": "1" }, { "name": "2" },
+            { "name": "3" }, { "name": "4" }
+        ])");
+
+        ObjectProxyModel model;
+        model.setSourceModel(sourceModel);
+        model.setDelegate(&delegate);
+        model.setExposedRoles({ QStringLiteral("extraValue") });
+
+        for (int i = 0; i < model.rowCount(); i++)
+            QVERIFY(model.proxyObject(i));
+
+        QSignalSpy spy(&model, &ObjectProxyModel::dataChanged);
+
+        // single row
+        model.proxyObject(2)->setProperty("extraValue", 1);
+        QCOMPARE(spy.count(), 0);
+        QCoreApplication::processEvents();
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.at(0).at(0), model.index(2, 0));
+        QCOMPARE(spy.at(0).at(1), model.index(2, 0));
+        QCOMPARE(spy.at(0).at(2).value<QVector<int>>(),
+                 QVector<int>{ roleForName(model.roleNames(), "extraValue") });
+
+        // multiple rows, single signal covering all of them
+        spy.clear();
+        model.proxyObject(3)->setProperty("extraValue", 1);
+        model.proxyObject(1)->setProperty("extraValue", 1);
+        QCoreApplication::processEvents();
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.at(0).at(0), model.index(1, 0));
+        QCOMPARE(spy.at(0).at(1), model.index(3, 0));
+
+        // position at the time of emission is used
+        spy.clear();
+        model.proxyObject(4)->setProperty("extraValue", 1);
+        sourceModel.remove(0);
+        QCoreApplication::processEvents();
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.at(0).at(0), model.index(3, 0));
+        QCOMPARE(spy.at(0).at(1), model.index(3, 0));
+
+        // changed row removed before emission
+        spy.clear();
+        model.proxyObject(1)->setProperty("extraValue", 2);
+        sourceModel.remove(1);
+        QCoreApplication::processEvents();
+        QCOMPARE(spy.count(), 0);
     }
 };
 
