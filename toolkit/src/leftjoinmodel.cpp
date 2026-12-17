@@ -173,6 +173,29 @@ void LeftJoinModel::initialize(bool reset)
         endResetModel();
 }
 
+/*
+    Connects only signals indicating that source models may be ready for
+    initialization. No other changes are tracked then.
+
+    Some models may have roles undefined until first row is inserted, like
+    ListModel, therefore in such cases initialization must be deferred until
+    first insertion.
+*/
+void LeftJoinModel::connectInitializationSignals()
+{
+    const auto tryInitialize = [this] { initializeIfReady(m_rolesFetched); };
+
+    for (const auto& model : { m_leftModel, m_rightModel }) {
+        if (model == nullptr)
+            continue;
+
+        disconnect(model, nullptr, this, nullptr);
+
+        connect(model, &QAbstractItemModel::modelReset, this, tryInitialize);
+        connect(model, &QAbstractItemModel::rowsInserted, this, tryInitialize);
+    }
+}
+
 void LeftJoinModel::connectLeftModelSignals()
 {
     connect(m_leftModel, &QAbstractItemModel::dataChanged, this,
@@ -263,6 +286,13 @@ void LeftJoinModel::connectLeftModelSignals()
         m_roleNames = {};
         initializeIfReady(false);
 
+        if (!m_initialized) {
+            connectInitializationSignals();
+
+            // the model is already in use, late initialization must be notified
+            m_rolesFetched = true;
+        }
+
         this->endResetModel();
     });
 }
@@ -303,6 +333,13 @@ void LeftJoinModel::connectRightModelSignals()
         m_roleNames = {};
         clearCache();
         initializeIfReady(false);
+
+        if (!m_initialized) {
+            connectInitializationSignals();
+
+            // the model is already in use, late initialization must be notified
+            m_rolesFetched = true;
+        }
 
         this->endResetModel();
     });

@@ -1385,6 +1385,89 @@ private slots:
         QCOMPARE(dataChangedSpy.count(), 4);
     }
 
+    void leftModelResetToNoRolesTest()
+    {
+        TestModel leftModel({
+            { "title", { "Token 1", "Token 2", "Token 3"}},
+            { "communityId", { "community_1", "community_2", "community_1" }}
+        });
+
+        TestModel rightModel({
+            { "name", { "Community 1", "Community 2" }},
+            { "communityId", { "community_1", "community_2" }}
+        });
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        QCOMPARE(model.rowCount(), 3);
+
+        leftModel.reset({});
+        QCOMPARE(model.rowCount(), 0);
+
+        QSignalSpy modelResetSpy(&model, &LeftJoinModel::modelReset);
+
+        leftModel.appendAndInitRoles({
+            { "title", { "Token 4" }},
+            { "communityId", { "community_2" }}
+        });
+
+        QCOMPARE(modelResetSpy.count(), 1);
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(model.data(model.index(0, 0), 0), QString("Token 4"));
+        QCOMPARE(model.data(model.index(0, 0), 2), QString("Community 2"));
+
+        leftModel.append({ "Token 5", "community_1" });
+        QCOMPARE(modelResetSpy.count(), 1);
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community 1"));
+    }
+
+    void rightModelResetToNoRolesTest()
+    {
+        TestModel leftModel({
+            { "title", { "Token 1", "Token 2", "Token 3"}},
+            { "communityId", { "community_1", "community_2", "community_1" }}
+        });
+
+        TestModel rightModel({
+            { "name", { "Community 1", "Community 2" }},
+            { "communityId", { "community_1", "community_2" }}
+        });
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        QCOMPARE(model.rowCount(), 3);
+
+        rightModel.reset({});
+        QCOMPARE(model.rowCount(), 0);
+
+        QSignalSpy modelResetSpy(&model, &LeftJoinModel::modelReset);
+
+        rightModel.appendAndInitRoles({
+            { "name", { "Community 2" }},
+            { "communityId", { "community_2" }}
+        });
+
+        QCOMPARE(modelResetSpy.count(), 1);
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.data(model.index(0, 0), 2), {});
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community 2"));
+
+        rightModel.append({ "Community 1", "community_1" });
+        QCOMPARE(modelResetSpy.count(), 1);
+        QCOMPARE(model.data(model.index(0, 0), 2), QString("Community 1"));
+    }
+
     void cacheTest()
     {
         TestModel leftModel({
