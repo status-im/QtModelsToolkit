@@ -99,7 +99,26 @@ void SourceModel::setModel(QAbstractItemModel* model)
         return;
 
     emit modelAboutToBeChanged();
+
+    if (m_model)
+        disconnect(m_model, &QObject::destroyed, this, nullptr);
+
     m_model = model;
+
+    if (m_model) {
+        // Other objects using that model (e.g. proxies being other sources of
+        // the same ConcatModel) may not know yet that it's destroyed, notifying
+        // immediately may lead to accessing it via them.
+        connect(m_model, &QObject::destroyed, this, [this] {
+            // replaced in the meantime
+            if (m_model)
+                return;
+
+            emit modelAboutToBeChanged();
+            emit modelChanged();
+        }, Qt::QueuedConnection);
+    }
+
     emit modelChanged();
 }
 
@@ -107,6 +126,9 @@ void SourceModel::setModel(QAbstractItemModel* model)
     \qmlproperty any SourceModel::model
 
     The model that will be concatenated with other models within ConcatModel.
+    When the model is destroyed, the property is set to null and the
+    corresponding rows are removed from ConcatModel asynchronously, after
+    returning to the event loop. Until then they are exposed as empty ones.
 
     Replacing the model during a layout change of any source model, e.g. within
     a handler of its layoutAboutToBeChanged, is not supported.
