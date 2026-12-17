@@ -9,6 +9,7 @@
 #include <QQmlPropertyMap>
 #include <QStandardItemModel>
 
+#include <algorithm>
 #include <memory>
 
 #include <qtmodelstoolkit/objectproxymodel.h>
@@ -819,6 +820,70 @@ private slots:
 
         source.removeRow(0);
         QCOMPARE(proxy->property("row").toInt(), 0);
+    }
+
+    void sourceModelDataChangeRolesTest() {
+        struct SourceModel : QStandardItemModel {
+            using QStandardItemModel::QStandardItemModel;
+
+            QVariant data(const QModelIndex& index, int role) const override {
+                requestedRoles << role;
+                return QStandardItemModel::data(index, role);
+            }
+
+            mutable QVector<int> requestedRoles;
+        };
+
+        enum { NameRole = Qt::UserRole, BalanceRole, OtherRole };
+
+        QQmlEngine engine;
+        QQmlComponent delegate(&engine);
+        delegate.setData(R"(
+            import QtQml 2.15
+            QtObject {
+                readonly property string label: model.name + " " + model.balance
+            }
+        )", QUrl());
+
+        SourceModel source;
+        source.setItemRoleNames({{ NameRole, "name" }, { BalanceRole, "balance" },
+                                 { OtherRole, "other" }});
+
+        auto item = new QStandardItem;
+        item->setData("a", NameRole);
+        item->setData(1, BalanceRole);
+        source.appendRow(item);
+
+        ObjectProxyModel model;
+        model.setSourceModel(&source);
+        model.setDelegate(&delegate);
+        model.setExpectedRoles({ QStringLiteral("name"), QStringLiteral("balance") });
+        model.setExposedRoles({ QStringLiteral("label") });
+
+        auto proxy = model.proxyObject(0);
+        QVERIFY(proxy);
+        QCOMPARE(proxy->property("label").toString(), QStringLiteral("a 1"));
+
+        const auto index = source.index(0, 0);
+
+        // only the changed role is fetched
+        source.requestedRoles.clear();
+        emit source.dataChanged(index, index, { BalanceRole });
+        QCOMPARE(source.requestedRoles, QVector<int>{ BalanceRole });
+
+        // change of not expected role is ignored
+        source.requestedRoles.clear();
+        emit source.dataChanged(index, index, { OtherRole });
+        QVERIFY(source.requestedRoles.isEmpty());
+
+        // no roles specified, all expected roles are fetched
+        source.requestedRoles.clear();
+        emit source.dataChanged(index, index);
+        std::sort(source.requestedRoles.begin(), source.requestedRoles.end());
+        QCOMPARE(source.requestedRoles, (QVector<int>{ NameRole, BalanceRole }));
+
+        item->setData(2, BalanceRole);
+        QCOMPARE(proxy->property("label").toString(), QStringLiteral("a 2"));
     }
 };
 

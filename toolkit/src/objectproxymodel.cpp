@@ -143,9 +143,21 @@ void ObjectProxyModel::setSourceModel(QAbstractItemModel* model)
 
     connect(model, &QAbstractItemModel::dataChanged, this,
             [this, model](const QModelIndex& topLeft,
-                const QModelIndex& bottomRight, const auto& /*roles*/)
+                const QModelIndex& bottomRight, const auto& roles)
     {
         if (!topLeft.isValid() || !bottomRight.isValid())
+            return;
+
+        // Empty list of roles means that any role may have changed.
+        QHash<int, QByteArray> changedRoles;
+
+        for (auto it = m_expectedRoleNames.cbegin();
+             it != m_expectedRoleNames.cend(); ++it) {
+            if (roles.isEmpty() || roles.contains(it.key()))
+                changedRoles.insert(it.key(), it.value());
+        }
+
+        if (changedRoles.isEmpty())
             return;
 
         auto first = topLeft.row();
@@ -157,13 +169,10 @@ void ObjectProxyModel::setSourceModel(QAbstractItemModel* model)
             if (rowData == nullptr)
                 continue;
 
-            QHashIterator i(m_expectedRoleNames);
-            while (i.hasNext()) {
-                i.next();
+            const auto sourceIndex = model->index(idx, 0);
 
-                setRowValue(rowData, i.value(),
-                            model->data(model->index(idx, 0), i.key()));
-            }
+            for (auto it = changedRoles.cbegin(); it != changedRoles.cend(); ++it)
+                setRowValue(rowData, it.value(), model->data(sourceIndex, it.key()));
         }
     });
 
