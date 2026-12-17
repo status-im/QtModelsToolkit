@@ -103,6 +103,9 @@ void SourceModel::setModel(QAbstractItemModel* model)
     \qmlproperty any SourceModel::model
 
     The model that will be concatenated with other models within ConcatModel.
+
+    Replacing the model during a layout change of any source model, e.g. within
+    a handler of its layoutAboutToBeChanged, is not supported.
 */
 QAbstractItemModel* SourceModel::model() const
 {
@@ -389,10 +392,20 @@ void ConcatModel::componentComplete()
         connect(source, &SourceModel::modelAboutToBeChanged, this,
                 [this, i, source]()
         {
+            // Rows would be removed and inserted within the layout change, what
+            // consumers are not prepared for.
+            if (m_initialized && isLayoutChangeInProgress())
+                qWarning() << "ConcatModel: replacing a source model during a "
+                              "layout change is not supported.";
+
             auto model = source->model();
 
             if (model != nullptr)
                 disconnectModelSlots(model);
+
+            // there will be no notification about the end
+            if (m_initialized)
+                endSourceLayoutChange(i);
 
             if (auto count = m_rowCounts[i]) {
                 auto prefix = countPrefix(i);
@@ -696,74 +709,29 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
     });
 
     connect(model, &QAbstractItemModel::layoutAboutToBeChanged, this,
-            [this, model, index]
+            [this, index]
     {
-        if (!m_initialized)
-            return;
-
-        emit this->layoutAboutToBeChanged();
-
-        const auto persistentIndexes = persistentIndexList();
-        auto prefix = this->countPrefix(index);
-        auto count = this->m_rowCounts[index];
-
-        for (const QModelIndex& persistentIndex : persistentIndexes) {
-            if (persistentIndex.row() < prefix || persistentIndex.row() >= count + prefix)
-                continue;
-
-            m_proxyIndexes << persistentIndex;
-            Q_ASSERT(persistentIndex.isValid());
-            const auto srcIndex = model->index(
-                        persistentIndex.row() - prefix,
-                        persistentIndex.column());
-
-            Q_ASSERT(srcIndex.isValid());
-            m_layoutChangePersistentIndexes << srcIndex;
-        }
+        if (m_initialized)
+            beginSourceLayoutChange(index);
     });
 
-    connect(model, &QAbstractItemModel::layoutChanged, this, [this, model, index]
+    connect(model, &QAbstractItemModel::layoutChanged, this,
+            [this, model, index]
     {
         if (!m_initialized) {
             initializeIfNotEmpty();
             return;
         }
 
-        auto prefix = this->countPrefix(index);
-        auto oldCount = m_rowCounts[index];
-        auto newCount = model->rowCount();
-        auto countDiff = oldCount - newCount;
-
-        // Update row count if necessary as it can change along with layout
-        // change
-        if (countDiff != 0)
-            m_rowCounts[index] = newCount;
-
-        for (int i = 0; i < m_proxyIndexes.size(); ++i) {
-            auto p = m_layoutChangePersistentIndexes.at(i);
-
-            changePersistentIndex(m_proxyIndexes.at(i), this->index(
-                                      p.row() + prefix, p.column(), p.parent()));
+        if (m_layoutChanges[index].inProgress) {
+            endSourceLayoutChange(index);
+            return;
         }
 
-        // If count has changed, it's necessary to update all indexes relating
-        // to the following source models (shift by countDiff).
-        if (countDiff != 0) {
-            const auto persistentIndexes = persistentIndexList();
-
-            for (const QModelIndex& p : persistentIndexes) {
-                if (p.row() < prefix + oldCount)
-                    continue;
-
-                changePersistentIndex(p, this->index(p.row() - countDiff,
-                                                     p.column(), p.parent()));
-            }
-        }
-
-        m_layoutChangePersistentIndexes.clear();
-        m_proxyIndexes.clear();
-
-        emit this->layoutChanged();
+        // Initialized by another source during that layout change. Proxies like
+        // QSortFilterProxyModel could still report the previous row count then.
+        if (m_rowCounts[index] != model->rowCount())
+            replaceSourceRows(index);
     });
 
     connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this, index]
@@ -789,37 +757,17 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
 
     connect(model, &QAbstractItemModel::modelReset, this, [this, model, index]
     {
-        auto count = model->rowCount();
-
         if (!m_initialized) {
             initializeIfNotEmpty(m_propagateResets);
         } else {
             if (m_propagateResets) {
                 initRolesMapping(index, model);
-                m_rowCounts[index] = count;
+                m_rowCounts[index] = model->rowCount();
                 this->endResetModel();
             } else {
-                auto previousCount = m_rowCounts[index];
-
                 // Rows are already removed in modelAboutToBeReset unless the
                 // model was initialized in the meantime by another source.
-                if (previousCount != 0) {
-                    auto prefix = this->countPrefix(index);
-                    this->beginRemoveRows({}, prefix, prefix + previousCount - 1);
-                    m_rowCounts[index] = 0;
-                    this->endRemoveRows();
-                }
-
-                initRolesMapping(index, model);
-
-                if (count != 0) {
-                    auto prefix = this->countPrefix(index);
-                    this->beginInsertRows({}, prefix, prefix + count - 1);
-
-                    m_rowCounts[index] = count;
-
-                    this->endInsertRows();
-                }
+                replaceSourceRows(index);
             }
         }
     });
@@ -858,6 +806,133 @@ void ConcatModel::disconnectModelSlots(QAbstractItemModel* model)
     bool disconnected = disconnect(model, nullptr, this, nullptr);
     Q_UNUSED(disconnected);
     Q_ASSERT(disconnected);
+}
+
+bool ConcatModel::isLayoutChangeInProgress() const
+{
+    return std::any_of(m_layoutChanges.cbegin(), m_layoutChanges.cend(),
+                       [](const auto& change) { return change.inProgress; });
+}
+
+void ConcatModel::beginSourceLayoutChange(int sourceIndex)
+{
+    if (!isLayoutChangeInProgress())
+        emit layoutAboutToBeChanged();
+
+    auto& change = m_layoutChanges[sourceIndex];
+    change.inProgress = true;
+
+    // Indexes are already stored, layout of that source changes again before the
+    // end of the layout change of another one.
+    if (change.pending)
+        return;
+
+    change.pending = true;
+
+    const auto model = m_sources[sourceIndex]->model();
+    const auto prefix = countPrefix(sourceIndex);
+    const auto count = m_rowCounts[sourceIndex];
+
+    const auto persistentIndexes = persistentIndexList();
+
+    for (const QModelIndex& index : persistentIndexes) {
+        if (index.row() < prefix || index.row() >= prefix + count)
+            continue;
+
+        const auto sourceModelIndex = model->index(index.row() - prefix,
+                                                   index.column());
+        Q_ASSERT(sourceModelIndex.isValid());
+
+        change.proxyIndexes << index;
+        change.sourceIndexes << sourceModelIndex;
+    }
+}
+
+void ConcatModel::endSourceLayoutChange(int sourceIndex)
+{
+    if (!m_layoutChanges[sourceIndex].inProgress)
+        return;
+
+    m_layoutChanges[sourceIndex].inProgress = false;
+
+    if (isLayoutChangeInProgress())
+        return;
+
+    const auto persistentIndexes = persistentIndexList();
+    const auto previousCounts = m_rowCounts;
+
+    // Row counts may change along with the layout change
+    for (auto i = 0; i < m_sources.size(); ++i) {
+        if (!m_layoutChanges[i].pending)
+            continue;
+
+        const auto model = m_sources[i]->model();
+        m_rowCounts[i] = model ? model->rowCount() : 0;
+    }
+
+    QModelIndexList from, to;
+    from.reserve(persistentIndexes.size());
+    to.reserve(persistentIndexes.size());
+
+    int previousPrefix = 0;
+    int prefix = 0;
+
+    for (auto i = 0; i < m_sources.size(); ++i) {
+        auto& change = m_layoutChanges[i];
+
+        for (auto j = 0; j < change.proxyIndexes.size(); ++j) {
+            const auto& sourceModelIndex = change.sourceIndexes.at(j);
+
+            from << change.proxyIndexes.at(j);
+            to << (sourceModelIndex.isValid()
+                   ? index(prefix + sourceModelIndex.row(),
+                           sourceModelIndex.column())
+                   : QModelIndex{});
+        }
+
+        // Rows of sources with no layout change are only shifted
+        if (!change.pending && prefix != previousPrefix) {
+            for (const QModelIndex& persistentIndex : persistentIndexes) {
+                const auto row = persistentIndex.row() - previousPrefix;
+
+                if (row < 0 || row >= previousCounts[i])
+                    continue;
+
+                from << persistentIndex;
+                to << index(prefix + row, persistentIndex.column());
+            }
+        }
+
+        change = {};
+
+        previousPrefix += previousCounts[i];
+        prefix += m_rowCounts[i];
+    }
+
+    changePersistentIndexList(from, to);
+
+    emit layoutChanged();
+}
+
+// Removes all exposed rows of the given source and inserts the current ones
+void ConcatModel::replaceSourceRows(int sourceIndex)
+{
+    const auto model = m_sources[sourceIndex]->model();
+    const auto prefix = countPrefix(sourceIndex);
+
+    if (const auto previousCount = m_rowCounts[sourceIndex]) {
+        beginRemoveRows({}, prefix, prefix + previousCount - 1);
+        m_rowCounts[sourceIndex] = 0;
+        endRemoveRows();
+    }
+
+    initRolesMapping(sourceIndex, model);
+
+    if (const auto count = model->rowCount()) {
+        beginInsertRows({}, prefix, prefix + count - 1);
+        m_rowCounts[sourceIndex] = count;
+        endInsertRows();
+    }
 }
 
 int ConcatModel::rowCountInternal() const
@@ -941,6 +1016,7 @@ void ConcatModel::fetchRowCounts()
 {
     m_rowCounts.resize(m_sources.size());
     m_hiddenRows.assign(m_sources.size(), {});
+    m_layoutChanges.resize(m_sources.size());
 
     for (auto i = 0; i < m_sources.size(); ++i) {
         auto sourceModelWrapper = m_sources[i];
