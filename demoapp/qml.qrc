@@ -2,6 +2,7 @@
     <qresource prefix="/">
         <file>main.qml</file>
         <file>ConcatModelPage.qml</file>
+        <file>ConcatModelSharedSourcePage.qml</file>
         <file>GroupingModelPage.qml</file>
         <file>LeftJoinModelPage.qml</file>
         <file>ModelEntryPage.qml</file>

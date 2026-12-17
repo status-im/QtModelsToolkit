@@ -18,6 +18,7 @@ ApplicationWindow {
 
         model: [
             "ConcatModel",
+            "ConcatModelSharedSource",
             "GroupingModel",
             "LeftJoinModel",
             "ModelEntry",

@@ -3,7 +3,11 @@ set(CMAKE_AUTORCC ON)
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Quick)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Quick)
 
-add_executable(demo-app main.cpp qml.qrc)
+add_executable(demo-app
+  main.cpp
+  demosourcemodel.cpp demosourcemodel.h
+  qml.qrc
+)
 
 include(FetchContent)
 
