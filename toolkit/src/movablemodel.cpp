@@ -85,9 +85,17 @@ void MovableModel::desyncOrder()
     if (!m_synced)
         return;
 
-    m_indexes.clear();
-    m_synced = false;
+    desyncOrderInternal();
     emit syncedChanged();
+}
+
+/*
+    Switches to the desynced state without emitting syncedChanged. It must be
+    emitted by the caller when content of the model is ready.
+*/
+void MovableModel::desyncOrderInternal()
+{
+    m_indexes.clear();
 
     if (m_sourceModel != nullptr)
     {
@@ -133,6 +141,8 @@ void MovableModel::desyncOrder()
         for (auto i = 0; i < count; i++)
             m_indexes.emplace_back(m_sourceModel->index(i, 0));
     }
+
+    m_synced = false;
 }
 
 /*!
@@ -197,8 +207,10 @@ void MovableModel::move(int from, int to, int count)
     const int sourceLast = from + count - 1;
     const int destinationRow = to < from ? to : to + count;
 
-    if (m_synced)
-        desyncOrder();
+    const bool wasSynced = m_synced;
+
+    if (wasSynced)
+        desyncOrderInternal();
 
     beginMoveRows({}, sourceFirst, sourceLast, {}, destinationRow);
 
@@ -215,6 +227,11 @@ void MovableModel::move(int from, int to, int count)
                      std::move_iterator(movedIndexes.end()));
 
     endMoveRows();
+
+    // Emitted when the move is finished because handlers may sync the order. It
+    // may be also already synced by a handler of rowsMoved.
+    if (wasSynced && !m_synced)
+        emit syncedChanged();
 }
 
 /*!
@@ -243,7 +260,8 @@ QVector<int> MovableModel::order() const
     synced with the rows order of the source model. When true, rows moves of the
     source model are directly reflected in the proxy model.
 
-    Synced property becomes false when \l move or \l desyncOrder are called.
+    Synced property becomes false when \l move or \l desyncOrder are called. In
+    case of \l move the change is notified after moving rows.
 */
 bool MovableModel::synced() const
 {

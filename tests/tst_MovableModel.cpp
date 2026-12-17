@@ -1,3 +1,4 @@
+#include <QAbstractItemModelTester>
 #include <QSignalSpy>
 #include <QTest>
 
@@ -13,6 +14,7 @@
 #include <qtmodelstoolkit/testing/modelsignalsspy.h>
 #include <qtmodelstoolkit/testing/modeltestutils.h>
 #include <qtmodelstoolkit/testing/persistentindexestester.h>
+#include <qtmodelstoolkit/testing/testmodel.h>
 
 using namespace qtmt;
 
@@ -155,6 +157,92 @@ private slots:
         ])");
 
         QVERIFY(isSame(&model, expected));
+    }
+
+    void syncedChangedTest()
+    {
+        QQmlEngine engine;
+
+        ListModelWrapper sourceModel(engine, R"([
+            { "name": "A", "subname": "a1" },
+            { "name": "A", "subname": "a2" },
+            { "name": "B", "subname": "b1" }
+        ])");
+
+        MovableModel model;
+        model.setSourceModel(sourceModel);
+
+        auto role = roleForName(model.roleNames(), "subname");
+
+        // content of the model as seen by the syncedChanged handler
+        QStringList seen;
+
+        connect(&model, &MovableModel::syncedChanged, &model, [&] {
+            QStringList content;
+
+            for (int i = 0; i < model.rowCount(); i++)
+                content << model.index(i, 0).data(role).toString();
+
+            seen << content.join(",");
+        });
+
+        model.desyncOrder();
+        QCOMPARE(seen, QStringList{ "a1,a2,b1" });
+
+        model.syncOrder();
+        QCOMPARE(seen, (QStringList{ "a1,a2,b1", "a1,a2,b1" }));
+
+        // implicit desync is notified when rows are already moved
+        model.move(0, 2);
+        QCOMPARE(seen, (QStringList{ "a1,a2,b1", "a1,a2,b1", "a2,b1,a1" }));
+
+        // already desynced
+        model.move(0, 2);
+        QCOMPARE(seen.count(), 3);
+    }
+
+    void syncOrderOnSyncedChangedTest()
+    {
+        TestModel sourceModel({
+            { "name", { "A", "A", "B" }},
+            { "subname", { "a1", "a2", "b1" }}
+        });
+
+        MovableModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setSourceModel(&sourceModel);
+
+        connect(&model, &MovableModel::syncedChanged, &model, [&] {
+            if (!model.synced())
+                model.syncOrder();
+        });
+
+        const QPersistentModelIndex persistentIndex = model.index(0, 0);
+        QSignalSpy syncedChangedSpy(&model, &MovableModel::syncedChanged);
+        QSignalSpy rowsMovedSpy(&model, &MovableModel::rowsMoved);
+
+        model.move(0, 2);
+
+        QCOMPARE(rowsMovedSpy.count(), 1);
+        QCOMPARE(syncedChangedSpy.count(), 2);
+        QVERIFY(model.synced());
+        QVERIFY(isSame(&model, &sourceModel));
+        QCOMPARE(persistentIndex.row(), 0);
+
+        // changes of the source are followed as usual
+        sourceModel.append({ "C", "c1" });
+        sourceModel.invert();
+        QVERIFY(isSame(&model, &sourceModel));
+
+        // synced again before desyncing was notified
+        model.disconnect(&model);
+        syncedChangedSpy.clear();
+        connect(&model, &MovableModel::rowsMoved, &model, &MovableModel::syncOrder);
+
+        model.move(0, 2);
+        QVERIFY(model.synced());
+        QVERIFY(isSame(&model, &sourceModel));
+        QCOMPARE(syncedChangedSpy.count(), 1);
     }
 
     void moveDownTest()

@@ -58,6 +58,7 @@ private:
     // other
     void connectSignalsForSyncedState();
     void syncOrderInternal();
+    void desyncOrderInternal();
 
     QPointer<QAbstractItemModel> m_sourceModel;
     bool m_synced = true;
