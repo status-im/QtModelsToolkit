@@ -2,11 +2,41 @@
 #include <QTest>
 
 #include <memory>
+#include <utility>
 
 #include <qtmodelstoolkit/rolesrenamingmodel.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
 
 using namespace qtmt;
+
+namespace {
+
+// Collects messages printed within the scope, replaces QTest::failOnWarning
+// which is not available in Qt 5
+class MessagesCollector {
+public:
+    MessagesCollector() {
+        s_messages.clear();
+        m_previousHandler = qInstallMessageHandler(
+                    [](QtMsgType, const QMessageLogContext&, const QString& message) {
+            s_messages << message;
+        });
+    }
+
+    ~MessagesCollector() {
+        qInstallMessageHandler(m_previousHandler);
+    }
+
+    QStringList take() {
+        return std::exchange(s_messages, {});
+    }
+
+private:
+    static inline QStringList s_messages;
+    QtMessageHandler m_previousHandler;
+};
+
+} // unnamed namespace
 
 class TestRolesRenamingModel: public QObject
 {
@@ -112,6 +142,105 @@ private slots:
                              "RolesRenamingModel: model cannot contain "
                              "duplicated role names!");
 
+        QCOMPARE(model.roleNames(), {});
+    }
+
+    // Role names are fetched multiple times by consumers, the warning should be
+    // printed only once for a given set of source's roles.
+    void warningsAreNotRepeatedTest()
+    {
+        TestModel sourceModel1(QList<QString>{"id", "name"});
+        TestModel sourceModel2(QList<QString>{"id", "color"});
+        RolesRenamingModel model;
+
+        QQmlListProperty<RoleRename> mapping = model.mapping();
+
+        RoleRename rename;
+        rename.setFrom("other");
+        rename.setTo("renamed");
+        mapping.append(&mapping, &rename);
+
+        const QStringList warning = {
+            "RolesRenamingModel: specified source roles not found: \"other\"!"
+        };
+        QHash<int, QByteArray> expectedRoles1 = {{0, "id"}, {1, "name"}};
+        QHash<int, QByteArray> expectedRoles2 = {{0, "id"}, {1, "color"}};
+
+        MessagesCollector messages;
+        model.setSourceModel(&sourceModel1);
+
+        QCOMPARE(model.roleNames(), expectedRoles1);
+        QCOMPARE(model.roleNames(), expectedRoles1);
+        QCOMPARE(messages.take(), warning);
+
+        model.setSourceModel(&sourceModel2);
+
+        QCOMPARE(model.roleNames(), expectedRoles2);
+        QCOMPARE(model.roleNames(), expectedRoles2);
+        QCOMPARE(messages.take(), warning);
+    }
+
+    void duplicatedNamesWarningIsNotRepeatedTest()
+    {
+        TestModel sourceModel({"id", "name", "color"});
+        RolesRenamingModel model;
+
+        QQmlListProperty<RoleRename> mapping = model.mapping();
+
+        RoleRename rename_1;
+        rename_1.setFrom("id");
+        rename_1.setTo("name");
+        mapping.append(&mapping, &rename_1);
+
+        MessagesCollector messages;
+        model.setSourceModel(&sourceModel);
+
+        QCOMPARE(model.roleNames(), {});
+        QCOMPARE(model.roleNames(), {});
+        QCOMPARE(messages.take(), QStringList{
+                     "RolesRenamingModel: model cannot contain duplicated role "
+                     "names!" });
+
+        // the mapping may be still completed
+        RoleRename rename_2;
+        rename_2.setFrom("name");
+        rename_2.setTo("id");
+        mapping.append(&mapping, &rename_2);
+
+        QHash<int, QByteArray> expectedRoles = {
+            {0, "name"}, {1, "id"}, {2, "color"}
+        };
+        QCOMPARE(model.roleNames(), expectedRoles);
+        QCOMPARE(messages.take(), QStringList{});
+    }
+
+    // In ListModel roles are defined on the first insertion, without a reset
+    void sourceRolesInitializedOnInsertionTest()
+    {
+        TestModel sourceModel;
+        RolesRenamingModel model;
+
+        QQmlListProperty<RoleRename> mapping = model.mapping();
+
+        RoleRename rename;
+        rename.setFrom("id");
+        rename.setTo("tokenId");
+        mapping.append(&mapping, &rename);
+
+        model.setSourceModel(&sourceModel);
+        QCOMPARE(model.roleNames(), {});
+
+        sourceModel.appendAndInitRoles({{ "name", { "a" }}, { "id", { 1 }}});
+
+        QHash<int, QByteArray> expectedRoles1 = {{0, "name"}, {1, "tokenId"}};
+        QCOMPARE(model.roleNames(), expectedRoles1);
+
+        sourceModel.reset({{ "id", { 1 }}, { "color", { "red" }}});
+
+        QHash<int, QByteArray> expectedRoles2 = {{0, "tokenId"}, {1, "color"}};
+        QCOMPARE(model.roleNames(), expectedRoles2);
+
+        model.setSourceModel(nullptr);
         QCOMPARE(model.roleNames(), {});
     }
 

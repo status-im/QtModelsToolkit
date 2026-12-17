@@ -130,6 +130,7 @@ QQmlListProperty<RoleRename> RolesRenamingModel::mapping()
         }
 
         model->m_mapping.append(element);
+        model->invalidateRoleNames();
     };
 
     return list;
@@ -137,8 +138,28 @@ QQmlListProperty<RoleRename> RolesRenamingModel::mapping()
 
 QHash<int, QByteArray> RolesRenamingModel::roleNames() const
 {
-    const auto roles = sourceModel() ? sourceModel()->roleNames() : QHash<int, QByteArray>{};
+    const auto roles = sourceModel() ? sourceModel()->roleNames()
+                                     : QHash<int, QByteArray>{};
 
+    // Source's role names may change without any notification (e.g. on first
+    // insertion to ListModel) so they need to be compared every time.
+    if (roles != m_sourceRoleNames) {
+        m_sourceRoleNames = roles;
+        m_roleNames = remap(roles);
+    }
+
+    return m_roleNames;
+}
+
+void RolesRenamingModel::invalidateRoleNames()
+{
+    m_sourceRoleNames.clear();
+    m_roleNames.clear();
+}
+
+QHash<int, QByteArray> RolesRenamingModel::remap(
+        const QHash<int, QByteArray>& roles) const
+{
     if (roles.isEmpty())
         return roles;
 
