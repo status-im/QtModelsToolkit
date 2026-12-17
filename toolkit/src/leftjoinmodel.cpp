@@ -403,6 +403,10 @@ void LeftJoinModel::setRightModel(QAbstractItemModel* model)
             (model == nullptr || model->roleNames() == m_rightRoleNames)) {
 
         m_rightModel = model;
+
+        if (m_rightModel)
+            connectRightModelSignals();
+
         emit rightModelChanged();
         clearCache();
 

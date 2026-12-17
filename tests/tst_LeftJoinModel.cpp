@@ -1323,6 +1323,68 @@ private slots:
         QCOMPARE(model.rowCount(), 3);
     }
 
+    void changesPropagationAfterRightModelChangedTest_data()
+    {
+        QTest::addColumn<bool>("throughNull");
+        QTest::newRow("directly") << false;
+        QTest::newRow("through null") << true;
+    }
+
+    void changesPropagationAfterRightModelChangedTest()
+    {
+        QFETCH(bool, throughNull);
+
+        TestModel leftModel({
+            { "title", { "Token 1", "Token 2", "Token 3"}},
+            { "communityId", { "community_1", "community_2", "community_1" }}
+        });
+
+        TestModel rightModel({
+            { "name", { "Community 1", "Community 2" }},
+            { "communityId", { "community_1", "community_2" }}
+        });
+
+        TestModel newRightModel({
+            { "name", { "Community A", "Community B" }},
+            { "communityId", { "community_1", "community_2" }}
+        });
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        if (throughNull)
+            model.setRightModel(nullptr);
+
+        model.setRightModel(&newRightModel);
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community B"));
+
+        QSignalSpy dataChangedSpy(&model, &LeftJoinModel::dataChanged);
+
+        newRightModel.update(1, 0, "Community B Updated");
+        QCOMPARE(dataChangedSpy.count(), 1);
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community B Updated"));
+
+        newRightModel.update(1, 1, "community_3");
+        QCOMPARE(dataChangedSpy.count(), 2);
+        QCOMPARE(model.data(model.index(1, 0), 2), {});
+
+        newRightModel.append({ "Community C", "community_2" });
+        QCOMPARE(dataChangedSpy.count(), 3);
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community C"));
+
+        newRightModel.remove(0);
+        QCOMPARE(dataChangedSpy.count(), 4);
+        QCOMPARE(model.data(model.index(0, 0), 2), {});
+
+        // previous model is not tracked any more
+        rightModel.update(0, 0, "Community 1 Updated");
+        QCOMPARE(dataChangedSpy.count(), 4);
+    }
+
     void cacheTest()
     {
         TestModel leftModel({
