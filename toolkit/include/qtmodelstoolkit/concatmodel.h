@@ -100,6 +100,9 @@ private:
     void connectModelSlots(int index, QAbstractItemModel* model);
     void disconnectModelSlots(QAbstractItemModel* model);
 
+    void beginSourceLayoutChange(int sourceIndex);
+    void endSourceLayoutChange(int sourceIndex);
+
     int rowCountInternal() const;
     int toSourceRow(int sourceIndex, int row) const;
     int countPrefix(int sourceIndex) const;
@@ -135,9 +138,21 @@ private:
 
     std::vector<HiddenRows> m_hiddenRows;
 
-    // helpers for handling layoutChanged from source
-    QList<QPersistentModelIndex> m_layoutChangePersistentIndexes;
-    QModelIndexList m_proxyIndexes;
+    // State of layout change per source. Layout changes of multiple sources may
+    // overlap, they are exposed as a single one.
+    struct LayoutChange {
+        bool inProgress = false;
+
+        // finished or in progress, not applied to ConcatModel yet
+        bool pending = false;
+
+        // persistent indexes of ConcatModel and corresponding indexes of the
+        // source
+        QModelIndexList proxyIndexes;
+        QList<QPersistentModelIndex> sourceIndexes;
+    };
+
+    std::vector<LayoutChange> m_layoutChanges;
 };
 
 } // namespace qtmt

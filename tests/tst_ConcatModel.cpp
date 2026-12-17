@@ -54,7 +54,15 @@ public:
 
     void setNames(const QStringList& names) {
         emit layoutAboutToBeChanged();
+
+        const auto persistentIndexes = persistentIndexList();
+        const auto previousNames = m_names;
         m_names = names;
+
+        for (const QModelIndex& idx : persistentIndexes)
+            changePersistentIndex(
+                        idx, index(m_names.indexOf(previousNames.at(idx.row()))));
+
         emit layoutChanged();
     }
 
@@ -2290,6 +2298,168 @@ private slots:
         storeMapping();
         QCOMPARE(toSource, QList<int>({ 0, 1, 2 }));
         QCOMPARE(fromSource, QList<int>({ 0, 1, 2 }));
+    }
+
+    void sharedSourceModelLayoutChangeTest_data()
+    {
+        QTest::addColumn<QString>("sourcesType");
+        QTest::addColumn<bool>("rowsRemoved");
+
+        for (auto removed : { false, true }) {
+            const QByteArray suffix = removed ? ", rows removed" : "";
+
+            QTest::newRow("the same model" + suffix) << "direct" << removed;
+            QTest::newRow("proxies" + suffix) << "identity" << removed;
+            QTest::newRow("sorting proxies" + suffix) << "sorting" << removed;
+        }
+    }
+
+    // Overlapping layout changes of sources based on the same model are exposed
+    // as a single layout change.
+    void sharedSourceModelLayoutChangeTest()
+    {
+        QFETCH(QString, sourcesType);
+        QFETCH(bool, rowsRemoved);
+
+        TestModel sourceModel({{ "name", { "A", "B", "C", "D" }}});
+        TestModel otherModel({{ "name", { "X", "Y" }}});
+
+        QIdentityProxyModel identity1, identity2;
+        identity1.setSourceModel(&sourceModel);
+        identity2.setSourceModel(&sourceModel);
+
+        QSortFilterProxyModel sorting1, sorting2;
+        sorting1.setSortRole(0);
+        sorting2.setSortRole(0);
+        sorting1.setSourceModel(&sourceModel);
+        sorting2.setSourceModel(&sourceModel);
+        sorting1.sort(0, Qt::AscendingOrder);
+        sorting2.sort(0, Qt::DescendingOrder);
+
+        SourceModel source1, source2, source3;
+        source2.setModel(&otherModel);
+
+        if (sourcesType == "direct") {
+            source1.setModel(&sourceModel);
+            source3.setModel(&sourceModel);
+        } else if (sourcesType == "identity") {
+            source1.setModel(&identity1);
+            source3.setModel(&identity2);
+        } else {
+            source1.setModel(&sorting1);
+            source3.setModel(&sorting2);
+        }
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+        sources.append(&sources, &source3);
+
+        model.componentComplete();
+        QCOMPARE(model.rowCount(), 10);
+
+        const auto role = roleForName(model.roleNames(), "name");
+
+        QList<QPersistentModelIndex> indexes;
+        QStringList names;
+
+        for (auto i = 0; i < model.rowCount(); i++) {
+            indexes << model.index(i, 0);
+            names << model.index(i, 0).data(role).toString();
+        }
+
+        QAbstractItemModelTester tester(&model);
+        ModelSignalsSpy signalsSpy(&model);
+
+        if (rowsRemoved)
+            sourceModel.removeEverySecond();
+        else
+            sourceModel.invert();
+
+        QCOMPARE(signalsSpy.count(), 2);
+        QCOMPARE(signalsSpy.layoutAboutToBeChangedSpy.count(), 1);
+        QCOMPARE(signalsSpy.layoutChangedSpy.count(), 1);
+        QCOMPARE(model.rowCount(), rowsRemoved ? 6 : 10);
+
+        for (auto i = 0; i < indexes.size(); i++) {
+            // "A" and "C" are removed by removeEverySecond()
+            const auto removed = rowsRemoved
+                    && (names.at(i) == "A" || names.at(i) == "C");
+
+            QCOMPARE(indexes.at(i).isValid(), !removed);
+
+            if (!removed)
+                QCOMPARE(indexes.at(i).data(role).toString(), names.at(i));
+        }
+    }
+
+    void layoutChangeWithAdditionTest()
+    {
+        LayoutChangingModel sourceModel1;
+        TestModel sourceModel2({{ "name", { "X", "Y" }}});
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source1, source2;
+        source1.setModel(&sourceModel1);
+        source2.setModel(&sourceModel2);
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+
+        sourceModel1.setNames({ "A", "B" });
+        model.componentComplete();
+
+        QList<QPersistentModelIndex> indexes;
+        for (auto i = 0; i < model.rowCount(); i++)
+            indexes << model.index(i, 0);
+
+        // rows of the first source are moved behind its previous range
+        sourceModel1.setNames({ "C", "D", "E", "B", "A" });
+
+        QList<int> rows;
+        for (const auto& index : std::as_const(indexes))
+            rows << index.row();
+
+        QCOMPARE(model.rowCount(), 7);
+        QCOMPARE(rows, QList<int>({ 4, 3, 5, 6 }));
+    }
+
+    void replacingModelDuringLayoutChangeTest()
+    {
+        TestModel sourceModel1({{ "name", { "A", "B" }}});
+        TestModel sourceModel2({{ "name", { "C", "D" }}});
+        TestModel replacement(QList<QPair<QString, QVariantList>>{{ "name", { "E" }}});
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source1, source2;
+        source1.setModel(&sourceModel1);
+        source2.setModel(&sourceModel2);
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+
+        model.componentComplete();
+
+        QAbstractItemModelTester tester(&model);
+
+        // connected after the concat model, called in the middle of the change
+        connect(&sourceModel1, &QAbstractItemModel::layoutAboutToBeChanged,
+                this, [&] { source1.setModel(&replacement); });
+
+        ModelSignalsSpy signalsSpy(&model);
+        sourceModel1.invert();
+
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(signalsSpy.layoutAboutToBeChangedSpy.count(), 1);
+        QCOMPARE(signalsSpy.layoutChangedSpy.count(), 1);
+
+        sourceModel2.invert();
+
+        QCOMPARE(signalsSpy.layoutAboutToBeChangedSpy.count(), 2);
+        QCOMPARE(signalsSpy.layoutChangedSpy.count(), 2);
     }
 
     // Reset of the first source initializes the concat model in the middle of
