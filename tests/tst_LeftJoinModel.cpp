@@ -1565,16 +1565,6 @@ private slots:
         QCOMPARE(dataChangedSpy.count(), 0);
     }
 
-    void cacheSizeTest()
-    {
-        LeftJoinModel model;
-        QSignalSpy cacheSizeChangedSpy(&model, &LeftJoinModel::cacheSizeChanged);
-
-        model.setCacheSize(2);
-        QCOMPARE(model.cacheSize(), 2);
-        QCOMPARE(cacheSizeChangedSpy.count(), 1);
-    }
-
     void rightModelChangesRangeTest()
     {
         TestModel leftModel({

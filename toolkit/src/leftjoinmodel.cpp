@@ -757,26 +757,6 @@ const QStringList &LeftJoinModel::rolesToJoin() const
     return m_rolesToJoin;
 }
 
-/*!
-    \qmlproperty int LeftJoinModel::cacheSize
-
-    This property has no effect. It's kept for compatibility, all rows of the
-    right model are indexed.
-*/
-qsizetype LeftJoinModel::cacheSize() const
-{
-    return m_cacheSize;
-}
-
-void LeftJoinModel::setCacheSize(qsizetype size)
-{
-    if (m_cacheSize == size)
-        return;
-
-    m_cacheSize = size;
-    emit cacheSizeChanged();
-}
-
 int LeftJoinModel::rowCount(const QModelIndex &parent) const
 {
     if (parent.isValid())

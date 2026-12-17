@@ -23,8 +23,6 @@ class LeftJoinModel : public QAbstractListModel
     Q_PROPERTY(QStringList rolesToJoin READ rolesToJoin
                WRITE setRolesToJoin NOTIFY rolesToJoinChanged)
 
-    Q_PROPERTY(qsizetype cacheSize READ cacheSize WRITE setCacheSize NOTIFY cacheSizeChanged)
-
 public:
     explicit LeftJoinModel(QObject* parent = nullptr);
 
@@ -40,9 +38,6 @@ public:
     void setRolesToJoin(const QStringList& roles);
     const QStringList& rolesToJoin() const;
 
-    qsizetype cacheSize() const;
-    void setCacheSize(qsizetype size);
-
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QHash<int, QByteArray> roleNames() const override;
     QVariant data(const QModelIndex& index, int role) const override;
@@ -52,7 +47,6 @@ signals:
     void rightModelChanged();
     void joinRoleChanged();
     void rolesToJoinChanged();
-    void cacheSizeChanged();
 
 private:
     void initializeIfReady(bool reset);
@@ -88,8 +82,6 @@ private:
     QPointer<QAbstractItemModel> m_rightModel;
 
     bool m_initialized = false;
-
-    qsizetype m_cacheSize = 1000; // not used, see cacheSize property
 
     // Maps key to the first row in the right model with that key. Built on first
     // use. Used only if all keys are of the same, indexable type.
