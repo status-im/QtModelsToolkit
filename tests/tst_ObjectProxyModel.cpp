@@ -945,6 +945,47 @@ private slots:
         QCoreApplication::processEvents();
         QCOMPARE(spy.count(), 0);
     }
+
+    void removingExposedRoleTest() {
+        QQmlEngine engine;
+        QQmlComponent delegate(&engine);
+        delegate.setData(R"(
+            import QtQml 2.15
+            QtObject {
+                property string name: "delegate"
+                property int extraValue: 42
+            }
+        )", QUrl());
+
+        ListModelWrapper sourceModel(engine, R"([ { "name": "source" } ])");
+
+        ObjectProxyModel model;
+        model.setSourceModel(sourceModel);
+        model.setDelegate(&delegate);
+        model.setExposedRoles({ QStringLiteral("name"),
+                                QStringLiteral("extraValue") });
+
+        const auto nameRole = roleForName(model.roleNames(), "name");
+        QCOMPARE(model.index(0, 0).data(nameRole), QStringLiteral("delegate"));
+
+        model.setExposedRoles({ QStringLiteral("extraValue") });
+
+        const auto extraValueRole = roleForName(model.roleNames(), "extraValue");
+        QCOMPARE(model.index(0, 0).data(nameRole), QStringLiteral("source"));
+        QCOMPARE(model.index(0, 0).data(extraValueRole), 42);
+
+        // removed role is not notified any more
+        QSignalSpy spy(&model, &ObjectProxyModel::dataChanged);
+        model.proxyObject(0)->setProperty("extraValue", 43);
+        QCoreApplication::processEvents();
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.at(0).at(2).value<QVector<int>>(),
+                 QVector<int>{ extraValueRole });
+
+        model.setExposedRoles({});
+        QCOMPARE(model.index(0, 0).data(nameRole), QStringLiteral("source"));
+        QVERIFY(!model.index(0, 0).data(extraValueRole).isValid());
+    }
 };
 
 QTEST_MAIN(TestObjectProxyModel)

@@ -482,6 +482,7 @@ void ObjectProxyModel::initRoles()
 void ObjectProxyModel::updateRoleNames()
 {
     m_roleNames.clear();
+    m_exposedRolesSet.clear();
     m_rowDataComponent.reset();
 
     if (sourceModel() == nullptr)
