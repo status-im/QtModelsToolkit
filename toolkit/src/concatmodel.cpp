@@ -1,5 +1,7 @@
 #include "qtmodelstoolkit/concatmodel.h"
 
+#include <numeric>
+
 #include <QDebug>
 
 namespace qtmt {
@@ -270,7 +272,8 @@ QAbstractItemModel* ConcatModel::sourceModel(int row) const
 */
 int ConcatModel::fromSourceRow(const QAbstractItemModel* model, int row) const
 {
-    if (model == nullptr || row < 0 || model->rowCount() <= row)
+    if (!m_initialized || model == nullptr || row < 0
+            || model->rowCount() <= row)
         return -1;
 
     auto it = std::find_if(m_sources.cbegin(), m_sources.cend(),
@@ -281,7 +284,10 @@ int ConcatModel::fromSourceRow(const QAbstractItemModel* model, int row) const
     if (it == m_sources.cend())
         return -1;
 
-    return countPrefix(it - m_sources.begin()) + row;
+    const int sourceIndex = it - m_sources.cbegin();
+    const int exposedRow = fromSourceRow(sourceIndex, row);
+
+    return exposedRow == -1 ? -1 : countPrefix(sourceIndex) + exposedRow;
 }
 
 int ConcatModel::rowCount(const QModelIndex& /*parent*/) const
@@ -321,7 +327,8 @@ QVariant ConcatModel::data(const QModelIndex &index, int role) const
             if (it == mapping.end())
                 return {};
 
-            return model->data(model->index(row - rowCount, 0), it->second);
+            return model->data(model->index(toSourceRow(i, row - rowCount), 0),
+                               it->second);
         }
 
         rowCount += subRowCount;
@@ -402,6 +409,9 @@ void ConcatModel::componentComplete()
                 m_rowCounts[i] = 0;
                 endRemoveRows();
             }
+
+            if (m_initialized)
+                m_hiddenRows[i] = {};
 
             auto model = source->model();
 
@@ -490,7 +500,7 @@ std::pair<SourceModel*, int> ConcatModel::sourceForIndex(int index) const
         const int subRowCount = m_rowCounts[i];
 
         if (rowCount + subRowCount > index)
-            return {m_sources[i], index - rowCount};
+            return {m_sources[i], toSourceRow(i, index - rowCount)};
 
         rowCount += subRowCount;
     }
@@ -592,6 +602,13 @@ void ConcatModel::initAllModelsSlots()
     }
 }
 
+// Sources may share the same underlying model (directly or via other proxies).
+// In that case they are changed at the same time and their notifications are
+// interleaved, e.g. rowsAboutToBeRemoved is emitted for all of them first, then
+// rowsRemoved for all of them. Every operation started on ConcatModel has to be
+// completed before starting the next one, therefore insertions, removals and
+// resets are not split between the source's "about to be" signal and the
+// subsequent one.
 void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
 {
     connect(model, &QAbstractItemModel::rowsAboutToBeInserted, this,
@@ -600,8 +617,9 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         if (!m_initialized)
             return;
 
-        auto prefix = this->countPrefix(index);
-        this->beginInsertRows({}, first + prefix, last + prefix);
+        // Insertion is notified in rowsInserted, until then new rows must not
+        // be visible.
+        m_hiddenRows[index] = { first, last - first + 1 };
     });
 
     connect(model, &QAbstractItemModel::rowsInserted, this,
@@ -612,10 +630,21 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
             return;
         }
 
-        m_rowCounts[index] += last - first + 1;
+        // Initialized by another source after the rows were inserted but before
+        // this notification, rows are already exposed.
+        if (m_rowCounts[index] == model->rowCount()) {
+            m_hiddenRows[index] = {};
+            return;
+        }
 
         if (!m_rolesMappingInitializationFlags[index])
             initRolesMapping(index, model);
+
+        auto prefix = this->countPrefix(index);
+        this->beginInsertRows({}, first + prefix, last + prefix);
+
+        m_rowCounts[index] += last - first + 1;
+        m_hiddenRows[index] = {};
 
         this->endInsertRows();
     });
@@ -628,16 +657,21 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
 
         auto prefix = this->countPrefix(index);
         this->beginRemoveRows({}, first + prefix, last + prefix);
+
+        // Rows are still present in the source model but not exposed anymore
+        m_rowCounts[index] -= last - first + 1;
+        m_hiddenRows[index] = { first, last - first + 1 };
+
+        this->endRemoveRows();
     });
 
     connect(model, &QAbstractItemModel::rowsRemoved, this,
-            [this, index](const QModelIndex &/*parent*/, int first, int last)
+            [this, index]
     {
         if (!m_initialized)
             return;
 
-        m_rowCounts[index] -= last - first + 1;
-        this->endRemoveRows();
+        m_hiddenRows[index] = {};
     });
 
     connect(model, &QAbstractItemModel::rowsAboutToBeMoved, this,
@@ -747,9 +781,6 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         if (currentCount == 0)
             return;
 
-        // The whole removal is done here, not split between modelAboutToBeReset
-        // and modelReset. When sources share the same underlying model, they
-        // are reset at the same time and the removals would be interleaved.
         auto prefix = this->countPrefix(index);
         this->beginRemoveRows({}, prefix, prefix + currentCount - 1);
         m_rowCounts[index] = 0;
@@ -799,6 +830,14 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         if (!m_initialized)
             return;
 
+        // Rows of the source model may differ from the exposed ones when the
+        // change is made within a handler of another change. Not exposed rows
+        // are skipped, their content is read when they are inserted.
+        const auto [first, last] = fromSourceRows(index, topLeft.row(),
+                                                  bottomRight.row());
+        if (first == -1)
+            return;
+
         auto prefix = this->countPrefix(index);
         auto rolesMapped = mapFromSourceRoles(index, roles);
 
@@ -807,8 +846,8 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         if (rolesMapped.empty() && !roles.empty())
             return;
 
-        emit this->dataChanged(this->index(prefix + topLeft.row()),
-                               this->index(prefix + bottomRight.row()),
+        emit this->dataChanged(this->index(prefix + first),
+                               this->index(prefix + last),
                                rolesMapped);
     });
 }
@@ -826,6 +865,72 @@ int ConcatModel::rowCountInternal() const
     return std::reduce(m_rowCounts.cbegin(), m_rowCounts.cend());
 }
 
+// Maps row exposed by the given source to the row of the source model. They
+// differ when the source model contains rows which are not exposed: being
+// removed or just inserted, but not notified yet.
+int ConcatModel::toSourceRow(int sourceIndex, int row) const
+{
+    const auto& hidden = m_hiddenRows[sourceIndex];
+
+    if (hidden.count == 0 || row < hidden.first)
+        return row;
+
+    const auto model = m_sources[sourceIndex]->model();
+
+    // hidden rows are not in the source model yet or already
+    if (model == nullptr || model->rowCount() == m_rowCounts[sourceIndex])
+        return row;
+
+    return row + hidden.count;
+}
+
+// Reverse of toSourceRow(), returns -1 for rows which are not exposed
+int ConcatModel::fromSourceRow(int sourceIndex, int row) const
+{
+    const auto& hidden = m_hiddenRows[sourceIndex];
+    const auto count = m_rowCounts[sourceIndex];
+
+    if (hidden.count != 0 && row >= hidden.first
+            && m_sources[sourceIndex]->model()->rowCount() != count) {
+        if (row < hidden.first + hidden.count)
+            return -1;
+
+        row -= hidden.count;
+    }
+
+    // out of the range e.g. when the source model is being reset
+    return row >= 0 && row < count ? row : -1;
+}
+
+// Returns the smallest range containing all exposed rows from the given range
+// of the source model, { -1, -1 } if there are no such rows.
+std::pair<int, int> ConcatModel::fromSourceRows(int sourceIndex, int first,
+                                                int last) const
+{
+    if (m_hiddenRows[sourceIndex].count == 0) {
+        last = std::min(last, m_rowCounts[sourceIndex] - 1);
+
+        if (first < 0 || first > last)
+            return { -1, -1 };
+
+        return { first, last };
+    }
+
+    std::pair<int, int> range { -1, -1 };
+
+    for (auto i = first; i <= last; ++i) {
+        const auto row = fromSourceRow(sourceIndex, i);
+
+        if (row == -1)
+            continue;
+
+        range.first = range.first == -1 ? row : std::min(range.first, row);
+        range.second = std::max(range.second, row);
+    }
+
+    return range;
+}
+
 int ConcatModel::countPrefix(int sourceIndex) const
 {
     Q_ASSERT(sourceIndex >= 0 && sourceIndex < m_sources.size());
@@ -835,6 +940,7 @@ int ConcatModel::countPrefix(int sourceIndex) const
 void ConcatModel::fetchRowCounts()
 {
     m_rowCounts.resize(m_sources.size());
+    m_hiddenRows.assign(m_sources.size(), {});
 
     for (auto i = 0; i < m_sources.size(); ++i) {
         auto sourceModelWrapper = m_sources[i];

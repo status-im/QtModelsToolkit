@@ -5,8 +5,10 @@
 #include <QQmlEngine>
 #include <QSignalSpy>
 #include <QSortFilterProxyModel>
+#include <QStringListModel>
 #include <QTest>
 
+#include <functional>
 #include <memory>
 #include <set>
 
@@ -2154,8 +2156,356 @@ private slots:
         QCOMPARE(names(topProxy), names(model));
     }
 
+    void sharedSourceModelInsertionAndRemovalTest_data()
+    {
+        QTest::addColumn<bool>("useProxies");
+
+        QTest::newRow("the same model") << false;
+        QTest::newRow("proxies of the same model") << true;
+    }
+
+    // Notifications from sources based on the same model are interleaved,
+    // operations on the concat model must be notified one after another.
+    void sharedSourceModelInsertionAndRemovalTest()
+    {
+        QFETCH(bool, useProxies);
+
+        TestModel sourceModel(QList<QString>{ "name" });
+
+        QIdentityProxyModel proxy1, proxy2;
+        proxy1.setSourceModel(&sourceModel);
+        proxy2.setSourceModel(&sourceModel);
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source1, source2;
+        source1.setModel(useProxies ? static_cast<QAbstractItemModel*>(&proxy1)
+                                    : &sourceModel);
+        source2.setModel(useProxies ? static_cast<QAbstractItemModel*>(&proxy2)
+                                    : &sourceModel);
+
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+
+        model.componentComplete();
+
+        const auto names = [this, &model] {
+            const auto role = roleForName(model.roleNames(), "name");
+            QStringList names;
+
+            for (auto i = 0; i < model.rowCount(); i++)
+                names << model.index(i, 0).data(role).toString();
+
+            return names;
+        };
+
+        QAbstractItemModelTester tester(&model);
+
+        // content visible to the consumers for every signal
+        QList<QStringList> contents;
+        const auto storeContent = [&] { contents << names(); };
+
+        connect(&model, &QAbstractItemModel::rowsAboutToBeInserted,
+                this, storeContent);
+        connect(&model, &QAbstractItemModel::rowsInserted, this, storeContent);
+        connect(&model, &QAbstractItemModel::rowsAboutToBeRemoved,
+                this, storeContent);
+        connect(&model, &QAbstractItemModel::rowsRemoved, this, storeContent);
+
+        // the first insertion, all rows are announced at once
+        sourceModel.append({ "A" });
+        QCOMPARE(contents, QList<QStringList>({ {}, { "A", "A" }}));
+
+        sourceModel.append({ "C" });
+        QCOMPARE(names(), QStringList({ "A", "C", "A", "C" }));
+
+        contents.clear();
+        sourceModel.insert(1, { "B" });
+        QCOMPARE(contents, QList<QStringList>({
+            { "A", "C", "A", "C" }, { "A", "B", "C", "A", "C" },
+            { "A", "B", "C", "A", "C" }, { "A", "B", "C", "A", "B", "C" }
+        }));
+
+        QList<QPersistentModelIndex> indexes;
+        for (auto i = 0; i < model.rowCount(); i++)
+            indexes << model.index(i, 0);
+
+        contents.clear();
+        sourceModel.remove(1);
+        QCOMPARE(contents, QList<QStringList>({
+            { "A", "B", "C", "A", "B", "C" }, { "A", "C", "A", "B", "C" },
+            { "A", "C", "A", "B", "C" }, { "A", "C", "A", "C" }
+        }));
+
+        QList<int> rows;
+        for (const auto& index : std::as_const(indexes))
+            rows << index.row();
+
+        QCOMPARE(rows, QList<int>({ 0, -1, 1, 2, -1, 3 }));
+    }
+
+    // Methods mapping rows must be consistent with the exposed content also
+    // when the source model contains rows which are not exposed.
+    void rowsMappingDuringInsertionAndRemovalTest()
+    {
+        TestModel sourceModel({{ "name", { "A", "B", "C" }}});
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source;
+        source.setModel(&sourceModel);
+        sources.append(&sources, &source);
+
+        QCOMPARE(model.fromSourceRow(&sourceModel, 0), -1);
+
+        model.componentComplete();
+
+        QList<int> toSource, fromSource;
+
+        const auto storeMapping = [&] {
+            toSource.clear();
+            fromSource.clear();
+
+            for (auto i = 0; i < model.rowCount(); i++)
+                toSource << model.sourceModelRow(i);
+            for (auto i = 0; i < sourceModel.rowCount(); i++)
+                fromSource << model.fromSourceRow(&sourceModel, i);
+        };
+
+        connect(&model, &QAbstractItemModel::rowsRemoved, this, storeMapping);
+        sourceModel.remove(1);
+
+        // "B" is still in the source model
+        QCOMPARE(toSource, QList<int>({ 0, 2 }));
+        QCOMPARE(fromSource, QList<int>({ 0, -1, 1 }));
+
+        connect(&model, &QAbstractItemModel::rowsAboutToBeInserted,
+                this, storeMapping);
+        sourceModel.insert(0, { "D" });
+
+        // "D" is already in the source model
+        QCOMPARE(toSource, QList<int>({ 1, 2 }));
+        QCOMPARE(fromSource, QList<int>({ -1, 0, 1 }));
+
+        storeMapping();
+        QCOMPARE(toSource, QList<int>({ 0, 1, 2 }));
+        QCOMPARE(fromSource, QList<int>({ 0, 1, 2 }));
+    }
+
     // Reset of the first source initializes the concat model in the middle of
     // the reset of the second one, whose rows are already available.
+    void dataChangeDuringSourceModelUpdateTest_data()
+    {
+        QTest::addColumn<QString>("operation");
+        QTest::addColumn<bool>("finished");
+        QTest::addColumn<bool>("connectedFirst");
+
+        const auto operations = {
+            "insert first", "insert", "append", "remove first", "remove",
+            "remove last", "reset"
+        };
+
+        for (const auto operation : operations)
+            for (const auto finished : { false, true })
+                for (const auto connectedFirst : { false, true })
+                    QTest::addRow("%s, %s, connected %s concat model", operation,
+                                  finished ? "finished" : "about to be started",
+                                  connectedFirst ? "before" : "after")
+                            << operation << finished << connectedFirst;
+    }
+
+    // Rows of the source model are changed in response to the signals of
+    // another change, before or after ConcatModel is notified about it.
+    void dataChangeDuringSourceModelUpdateTest()
+    {
+        QFETCH(QString, operation);
+        QFETCH(bool, finished);
+        QFETCH(bool, connectedFirst);
+
+        for (auto changedRow = 0; changedRow < 6; changedRow++) {
+            QStringListModel sourceModel1({ "A", "B", "C", "D" });
+            QStringListModel sourceModel2({ "X", "Y" });
+
+            const auto change = [&] {
+                if (changedRow < sourceModel1.rowCount())
+                    sourceModel1.setData(sourceModel1.index(changedRow), "new");
+            };
+
+            const auto connectChange = [&] {
+                using Model = QAbstractItemModel;
+
+                if (operation.startsWith("insert") || operation == "append")
+                    finished ? connect(&sourceModel1, &Model::rowsInserted, this, change)
+                             : connect(&sourceModel1, &Model::rowsAboutToBeInserted, this, change);
+                else if (operation.startsWith("remove"))
+                    finished ? connect(&sourceModel1, &Model::rowsRemoved, this, change)
+                             : connect(&sourceModel1, &Model::rowsAboutToBeRemoved, this, change);
+                else
+                    finished ? connect(&sourceModel1, &Model::modelReset, this, change)
+                             : connect(&sourceModel1, &Model::modelAboutToBeReset, this, change);
+            };
+
+            if (connectedFirst)
+                connectChange();
+
+            ConcatModel model;
+            QQmlListProperty<SourceModel> sources = model.sources();
+
+            SourceModel source1, source2, source3;
+            source1.setModel(&sourceModel1);
+            source2.setModel(&sourceModel2);
+            source3.setModel(&sourceModel1);
+            sources.append(&sources, &source1);
+            sources.append(&sources, &source2);
+            sources.append(&sources, &source3);
+
+            model.componentComplete();
+
+            QAbstractItemModelTester tester(&model);
+
+            if (!connectedFirst)
+                connectChange();
+
+            const auto role = roleForName(model.roleNames(), "display");
+
+            const auto value = [&](int row) {
+                return model.data(model.index(row), role).toString();
+            };
+
+            const auto content = [&] {
+                QStringList content;
+                for (auto i = 0; i < model.rowCount(); i++)
+                    content << value(i);
+                return content;
+            };
+
+            // content tracked in the same way as views do, only announced rows
+            // are read
+            QStringList tracked = content();
+            auto invalidChanges = 0;
+
+            connect(&model, &ConcatModel::rowsInserted, this,
+                    [&](const QModelIndex&, int first, int last) {
+                for (auto i = first; i <= last; i++)
+                    tracked.insert(i, value(i));
+            });
+            connect(&model, &ConcatModel::rowsRemoved, this,
+                    [&](const QModelIndex&, int first, int last) {
+                tracked.remove(first, last - first + 1);
+            });
+            connect(&model, &ConcatModel::dataChanged, this,
+                    [&](const QModelIndex& topLeft, const QModelIndex& bottomRight) {
+                if (!topLeft.isValid() || !bottomRight.isValid()) {
+                    invalidChanges++;
+                    return;
+                }
+
+                for (auto i = topLeft.row(); i <= bottomRight.row(); i++)
+                    tracked[i] = value(i);
+            });
+
+            if (operation == "insert first")
+                sourceModel1.insertRows(0, 2);
+            else if (operation == "insert")
+                sourceModel1.insertRows(2, 1);
+            else if (operation == "append")
+                sourceModel1.insertRows(4, 2);
+            else if (operation == "remove first")
+                sourceModel1.removeRows(0, 1);
+            else if (operation == "remove")
+                sourceModel1.removeRows(1, 2);
+            else if (operation == "remove last")
+                sourceModel1.removeRows(3, 1);
+            else
+                sourceModel1.setStringList({ "E", "F", "G" });
+
+            QCOMPARE(content(), sourceModel1.stringList()
+                     + sourceModel2.stringList() + sourceModel1.stringList());
+            QCOMPARE(tracked, content());
+            QCOMPARE(invalidChanges, 0);
+        }
+    }
+
+    void dataChangeOfHiddenRowsTest()
+    {
+        QStringListModel sourceModel({ "A", "B", "C" });
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        // connected before the concat model
+        std::function<void()> handler = [] {};
+        connect(&sourceModel, &QAbstractItemModel::rowsInserted, this,
+                [&handler] { handler(); });
+
+        SourceModel source;
+        source.setModel(&sourceModel);
+        sources.append(&sources, &source);
+
+        model.componentComplete();
+
+        QList<std::pair<int, int>> changes;
+        connect(&model, &ConcatModel::dataChanged, this,
+                [&](const QModelIndex& topLeft, const QModelIndex& bottomRight) {
+            changes << std::pair { topLeft.row(), bottomRight.row() };
+        });
+
+        const auto change = [&](int first, int last) {
+            emit sourceModel.dataChanged(sourceModel.index(first),
+                                         sourceModel.index(last));
+        };
+
+        // rows 1 and 2 are already in the source model but not exposed yet
+        handler = [&] {
+            change(1, 2);
+            change(0, 1);
+            change(2, 3);
+            change(0, 4);
+        };
+        sourceModel.insertRows(1, 2);
+
+        QCOMPARE(changes, (QList<std::pair<int, int>> {
+            { 0, 0 }, { 1, 1 }, { 0, 2 }
+        }));
+
+        // all rows are exposed
+        changes.clear();
+        change(1, 2);
+        QCOMPARE(changes, (QList<std::pair<int, int>> {{ 1, 2 }}));
+    }
+
+    void rowsMappingDuringResetTest()
+    {
+        TestModel sourceModel1({{ "name", { "A", "B" }}});
+        TestModel sourceModel2({{ "name", { "C", "D" }}});
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source1, source2;
+        source1.setModel(&sourceModel1);
+        source2.setModel(&sourceModel2);
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+
+        model.componentComplete();
+
+        QList<int> fromSource;
+
+        connect(&model, &QAbstractItemModel::rowsRemoved, this, [&] {
+            fromSource << model.fromSourceRow(&sourceModel1, 0)
+                       << model.fromSourceRow(&sourceModel1, 1)
+                       << model.fromSourceRow(&sourceModel2, 0);
+        });
+
+        // "A" and "B" are still in the source model
+        sourceModel1.reset();
+        QCOMPARE(fromSource, QList<int>({ -1, -1, 0 }));
+        QCOMPARE(model.fromSourceRow(&sourceModel1, 1), 1);
+    }
+
     void sharedSourceModelResetWhenNotInitializedTest()
     {
         TestModel sourceModel(QList<QString>{ "name" });
@@ -2235,22 +2585,22 @@ private slots:
         QCOMPARE(rowsAboutToBeInsertedSpy.at(0).at(1), 1);
         QCOMPARE(rowsAboutToBeInsertedSpy.at(0).at(2), 1);
         QCOMPARE(rowsAboutToBeInsertedSpy.at(1).at(0), QModelIndex{});
-        QCOMPARE(rowsAboutToBeInsertedSpy.at(1).at(1), 3);
-        QCOMPARE(rowsAboutToBeInsertedSpy.at(1).at(2), 3);
+        QCOMPARE(rowsAboutToBeInsertedSpy.at(1).at(1), 4);
+        QCOMPARE(rowsAboutToBeInsertedSpy.at(1).at(2), 4);
         QCOMPARE(rowsAboutToBeInsertedSpy.at(2).at(0), QModelIndex{});
-        QCOMPARE(rowsAboutToBeInsertedSpy.at(2).at(1), 5);
-        QCOMPARE(rowsAboutToBeInsertedSpy.at(2).at(2), 5);
+        QCOMPARE(rowsAboutToBeInsertedSpy.at(2).at(1), 7);
+        QCOMPARE(rowsAboutToBeInsertedSpy.at(2).at(2), 7);
 
         QCOMPARE(rowsInsertedSpy.count(), 3);
         QCOMPARE(rowsInsertedSpy.at(0).at(0), QModelIndex{});
-        QCOMPARE(rowsInsertedSpy.at(0).at(1), 5);
-        QCOMPARE(rowsInsertedSpy.at(0).at(2), 5);
+        QCOMPARE(rowsInsertedSpy.at(0).at(1), 1);
+        QCOMPARE(rowsInsertedSpy.at(0).at(2), 1);
         QCOMPARE(rowsInsertedSpy.at(1).at(0), QModelIndex{});
-        QCOMPARE(rowsInsertedSpy.at(1).at(1), 3);
-        QCOMPARE(rowsInsertedSpy.at(1).at(2), 3);
+        QCOMPARE(rowsInsertedSpy.at(1).at(1), 4);
+        QCOMPARE(rowsInsertedSpy.at(1).at(2), 4);
         QCOMPARE(rowsInsertedSpy.at(2).at(0), QModelIndex{});
-        QCOMPARE(rowsInsertedSpy.at(2).at(1), 1);
-        QCOMPARE(rowsInsertedSpy.at(2).at(2), 1);
+        QCOMPARE(rowsInsertedSpy.at(2).at(1), 7);
+        QCOMPARE(rowsInsertedSpy.at(2).at(2), 7);
 
         QSignalSpy dataChangedSpy(&model, &ConcatModel::dataChanged);
         sourceModel.setProperty(0, "key", 0);

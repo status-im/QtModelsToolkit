@@ -101,6 +101,10 @@ private:
     void disconnectModelSlots(QAbstractItemModel* model);
 
     int rowCountInternal() const;
+    int toSourceRow(int sourceIndex, int row) const;
+    int fromSourceRow(int sourceIndex, int row) const;
+    std::pair<int, int> fromSourceRows(int sourceIndex, int first,
+                                       int last) const;
     int countPrefix(int sourceIndex) const;
     void fetchRowCounts();
     void initializeIfNotEmpty(bool asReset = false);
@@ -124,6 +128,15 @@ private:
     std::vector<std::unordered_map<int, int>> m_rolesMappingToSource;
     std::vector<bool> m_rolesMappingInitializationFlags;
     std::vector<int> m_rowCounts;
+
+    // Range of rows present in the source model but not exposed, see
+    // toSourceRow().
+    struct HiddenRows {
+        int first = 0;
+        int count = 0;
+    };
+
+    std::vector<HiddenRows> m_hiddenRows;
 
     // helpers for handling layoutChanged from source
     QList<QPersistentModelIndex> m_layoutChangePersistentIndexes;
