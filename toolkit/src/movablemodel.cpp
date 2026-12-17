@@ -280,8 +280,10 @@ void MovableModel::resetInternalData()
 {
     QAbstractListModel::resetInternalData();
 
+    // The reset already notifies about the change, emitting layout change
+    // signals in the middle of it would be invalid.
     if (!m_synced)
-        syncOrder();
+        syncOrderInternal();
 }
 
 void MovableModel::syncedSourceDataChanged(const QModelIndex& topLeft,

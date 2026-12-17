@@ -323,6 +323,34 @@ private slots:
         QVERIFY(isSame(&model, &sourceModel2));
     }
 
+    void sourceModelResetWhenDesyncedTest()
+    {
+        TestModel sourceModel(QList<QPair<QString, QVariantList>> {
+            { "name", { "a", "b", "c" }}
+        });
+
+        MovableModel model;
+        model.setSourceModel(&sourceModel);
+        model.move(0, 2);
+
+        ModelSignalsSpy signalsSpy(&model);
+        QSignalSpy syncedChangedSpy(&model, &MovableModel::syncedChanged);
+
+        sourceModel.reset(QList<QPair<QString, QVariantList>> {
+            { "name", { "d", "e" }}
+        });
+
+        // only reset signals, without nested layout change
+        QCOMPARE(signalsSpy.count(), 2);
+        QCOMPARE(signalsSpy.modelAboutToBeResetSpy.count(), 1);
+        QCOMPARE(signalsSpy.modelResetSpy.count(), 1);
+
+        QCOMPARE(syncedChangedSpy.count(), 1);
+        QCOMPARE(model.synced(), true);
+        QCOMPARE(model.order(), (QVector<int>{0, 1}));
+        QVERIFY(isSame(&model, &sourceModel));
+    }
+
     void moveDownTest()
     {
         QQmlEngine engine;
