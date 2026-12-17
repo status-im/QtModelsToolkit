@@ -2300,6 +2300,52 @@ private slots:
         QCOMPARE(fromSource, QList<int>({ 0, 1, 2 }));
     }
 
+    void sharedSourceModelResetWithPropagateResetsTest()
+    {
+        TestModel sourceModel(QList<QString>{ "name" });
+
+        QIdentityProxyModel proxy1, proxy2;
+        proxy1.setSourceModel(&sourceModel);
+        proxy2.setSourceModel(&sourceModel);
+
+        ConcatModel model;
+        model.setPropagateResets(true);
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source1, source2;
+        source1.setModel(&proxy1);
+        source2.setModel(&proxy2);
+
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+
+        model.componentComplete();
+
+        const auto names = [this, &model] {
+            const auto role = roleForName(model.roleNames(), "name");
+            QStringList names;
+
+            for (auto i = 0; i < model.rowCount(); i++)
+                names << model.index(i, 0).data(role).toString();
+
+            return names;
+        };
+
+        QAbstractItemModelTester tester(&model);
+
+        // initialization by the first source in the middle of the reset
+        sourceModel.reset({{ "name", { "A", "B" }}});
+        QCOMPARE(names(), QStringList({ "A", "B", "A", "B" }));
+
+        ModelSignalsSpy signalsSpy(&model);
+        sourceModel.reset({{ "name", { "C" }}});
+
+        QCOMPARE(names(), QStringList({ "C", "C" }));
+        QCOMPARE(signalsSpy.count(), 2);
+        QCOMPARE(signalsSpy.modelAboutToBeResetSpy.count(), 1);
+        QCOMPARE(signalsSpy.modelResetSpy.count(), 1);
+    }
+
     void sharedSourceModelLayoutChangeTest_data()
     {
         QTest::addColumn<QString>("sourcesType");

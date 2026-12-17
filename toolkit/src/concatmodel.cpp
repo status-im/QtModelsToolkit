@@ -402,8 +402,10 @@ void ConcatModel::componentComplete()
                 disconnectModelSlots(model);
 
             // there will be no notification about the end
-            if (m_initialized)
+            if (m_initialized) {
                 endSourceLayoutChange(i);
+                endSourceReset(i);
+            }
 
             if (auto count = m_rowCounts[i]) {
                 auto prefix = countPrefix(i);
@@ -727,7 +729,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
             return;
 
         if (m_propagateResets) {
-            this->beginResetModel();
+            beginSourceReset(index);
             return;
         }
 
@@ -749,10 +751,12 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         if (!m_initialized) {
             initializeIfNotEmpty(m_propagateResets);
         } else {
-            if (m_propagateResets) {
-                initRolesMapping(index, model);
-                m_rowCounts[index] = count;
-                this->endResetModel();
+            if (m_propagateResets || m_resetsInProgress[index]) {
+                // not started if initialized in the meantime by another source
+                if (!m_resetsInProgress[index])
+                    beginSourceReset(index);
+
+                endSourceReset(index);
             } else {
                 auto previousCount = m_rowCounts[index];
 
@@ -914,6 +918,39 @@ void ConcatModel::endSourceLayoutChange(int sourceIndex)
     emit layoutChanged();
 }
 
+void ConcatModel::beginSourceReset(int sourceIndex)
+{
+    const auto inProgress = std::find(m_resetsInProgress.cbegin(),
+                                      m_resetsInProgress.cend(), true)
+            != m_resetsInProgress.cend();
+
+    if (!inProgress)
+        beginResetModel();
+
+    m_resetsInProgress[sourceIndex] = true;
+}
+
+void ConcatModel::endSourceReset(int sourceIndex)
+{
+    if (!m_resetsInProgress[sourceIndex])
+        return;
+
+    const auto model = m_sources[sourceIndex]->model();
+
+    if (model != nullptr)
+        initRolesMapping(sourceIndex, model);
+
+    m_rowCounts[sourceIndex] = model ? model->rowCount() : 0;
+    m_resetsInProgress[sourceIndex] = false;
+
+    const auto inProgress = std::find(m_resetsInProgress.cbegin(),
+                                      m_resetsInProgress.cend(), true)
+            != m_resetsInProgress.cend();
+
+    if (!inProgress)
+        endResetModel();
+}
+
 int ConcatModel::rowCountInternal() const
 {
     return std::reduce(m_rowCounts.cbegin(), m_rowCounts.cend());
@@ -949,6 +986,7 @@ void ConcatModel::fetchRowCounts()
     m_rowCounts.resize(m_sources.size());
     m_hiddenRows.assign(m_sources.size(), {});
     m_layoutChanges.resize(m_sources.size());
+    m_resetsInProgress.resize(m_sources.size(), false);
 
     for (auto i = 0; i < m_sources.size(); ++i) {
         auto sourceModelWrapper = m_sources[i];
