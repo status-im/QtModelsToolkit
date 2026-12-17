@@ -1052,6 +1052,62 @@ private slots:
         QCOMPARE(model.proxyObject(0), nullptr);
         QCOMPARE(model.index(0, 0).data(role), QStringLiteral("a"));
     }
+
+    void addingRolesToExistingRowsTest() {
+        QQmlEngine engine;
+        QQmlComponent delegate(&engine);
+        delegate.setData(R"(
+            import QtQml 2.15
+            QtObject {
+                property var label: model.name
+                property int extraValue: 1
+            }
+        )", QUrl());
+
+        ListModelWrapper sourceModel(engine, R"([ { "name": "a" } ])");
+
+        ObjectProxyModel model;
+        model.setSourceModel(sourceModel);
+        model.setDelegate(&delegate);
+        model.setExposedRoles({ QStringLiteral("label") });
+
+        // users of the model may refer to old objects until the reset is done
+        QPointer<QObject> oldObject = model.proxyObject(0);
+        bool oldObjectAvailable = false;
+        QVERIFY(oldObject);
+
+        connect(&model, &ObjectProxyModel::modelReset, this, [&] {
+            oldObjectAvailable = !oldObject.isNull();
+        });
+
+        // added expected role is available in the delegate
+        model.setExpectedRoles({ QStringLiteral("name") });
+        QVERIFY(oldObjectAvailable);
+        QVERIFY(oldObject.isNull());
+
+        const auto labelRole = roleForName(model.roleNames(), "label");
+        QCOMPARE(model.index(0, 0).data(labelRole), QStringLiteral("a"));
+
+        // change of added exposed role is notified
+        oldObject = model.proxyObject(0);
+        oldObjectAvailable = false;
+
+        model.setExposedRoles({ QStringLiteral("label"),
+                                QStringLiteral("extraValue") });
+        QVERIFY(oldObjectAvailable);
+        QVERIFY(oldObject.isNull());
+
+        QVERIFY(model.proxyObject(0));
+        QCoreApplication::processEvents();
+
+        QSignalSpy spy(&model, &ObjectProxyModel::dataChanged);
+        model.proxyObject(0)->setProperty("extraValue", 2);
+        QCoreApplication::processEvents();
+        QCOMPARE(spy.count(), 1);
+
+        const auto extraValueRole = roleForName(model.roleNames(), "extraValue");
+        QCOMPARE(model.index(0, 0).data(extraValueRole), 2);
+    }
 };
 
 QTEST_MAIN(TestObjectProxyModel)

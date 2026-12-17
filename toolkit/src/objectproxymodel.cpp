@@ -259,6 +259,10 @@ void ObjectProxyModel::setExpectedRoles(const QStringList& expectedRoles)
     if (hasSource)
         beginResetModel();
 
+    // Existing objects are bound to the previous roles. They are kept until users
+    // of the model are notified, as they may still refer to them.
+    const auto previousEntries = m_container.takeAll();
+
     m_expectedRoles = expectedRoles;
 
     if (hasSource)
@@ -287,6 +291,10 @@ void ObjectProxyModel::setExposedRoles(const QStringList& exposedRoles)
 
     if (hasSource)
         beginResetModel();
+
+    // Existing objects are bound to the previous roles. They are kept until users
+    // of the model are notified, as they may still refer to them.
+    const auto previousEntries = m_container.takeAll();
 
     m_exposedRoles = exposedRoles;
 
