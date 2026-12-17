@@ -1468,6 +1468,74 @@ private slots:
         QCOMPARE(model.data(model.index(0, 0), 2), QString("Community 1"));
     }
 
+    void sourceChangesWhenNotInitializedTest()
+    {
+        TestModel leftModel({
+            { "title", { "Token 1", "Token 2", "Token 3"}},
+            { "communityId", { "community_1", "community_2", "community_1" }}
+        });
+
+        TestModel rightModel({
+            { "name", { "Community 1", "Community 2" }},
+            { "communityId", { "community_1", "community_2" }}
+        });
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        TestModel emptyModel;
+        QSignalSpy modelResetSpy(&model, &LeftJoinModel::modelReset);
+        QSignalSpy rowsInsertedSpy(&model, &LeftJoinModel::rowsInserted);
+        QSignalSpy rowsRemovedSpy(&model, &LeftJoinModel::rowsRemoved);
+        QSignalSpy dataChangedSpy(&model, &LeftJoinModel::dataChanged);
+
+        // right model without roles, join can't be established
+        model.setRightModel(&emptyModel);
+        QCOMPARE(modelResetSpy.count(), 1);
+        QCOMPARE(model.rowCount(), 0);
+
+        leftModel.append({ "Token 4", "community_2" });
+        leftModel.update(0, 0, "Token 1 Updated");
+        leftModel.remove(1);
+
+        QCOMPARE(model.rowCount(), 0);
+        QCOMPARE(rowsInsertedSpy.count(), 0);
+        QCOMPARE(rowsRemovedSpy.count(), 0);
+        QCOMPARE(dataChangedSpy.count(), 0);
+        QCOMPARE(modelResetSpy.count(), 1);
+
+        emptyModel.appendAndInitRoles({
+            { "name", { "Community A" }},
+            { "communityId", { "community_2" }}
+        });
+
+        QCOMPARE(modelResetSpy.count(), 2);
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.data(model.index(0, 0), 0), QString("Token 1 Updated"));
+        QCOMPARE(model.data(model.index(2, 0), 2), QString("Community A"));
+
+        // the same for the left model
+        model.setLeftModel(nullptr);
+        QCOMPARE(modelResetSpy.count(), 3);
+        QCOMPARE(model.rowCount(), 0);
+
+        emptyModel.append({ "Community B", "community_1" });
+        emptyModel.update(0, 0, "Community A Updated");
+        emptyModel.remove(0);
+
+        QCOMPARE(dataChangedSpy.count(), 0);
+        QCOMPARE(modelResetSpy.count(), 3);
+
+        model.setLeftModel(&leftModel);
+        QCOMPARE(modelResetSpy.count(), 4);
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community B"));
+    }
+
     void cacheTest()
     {
         TestModel leftModel({

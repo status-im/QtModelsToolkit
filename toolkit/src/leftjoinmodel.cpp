@@ -399,21 +399,19 @@ void LeftJoinModel::setLeftModel(QAbstractItemModel* model)
     m_leftModel = model;
     m_roleNames = {};
 
-    connect(m_leftModel, &QAbstractItemModel::modelReset,
-            this, [this]() { initializeIfReady(m_rolesFetched); });
-
-    // Some models may have roles undefined until first row is inserted,
-    // like ListModel, therefore in such cases initialization must be deferred
-    // until first insertion.
-    connect(m_leftModel, &QAbstractItemModel::rowsInserted,
-            this, [this]() { initializeIfReady(m_rolesFetched); });
+    connectInitializationSignals();
 
     emit leftModelChanged();
 
     initializeIfReady(!was_initialized && m_rolesFetched);
 
-    if (was_initialized)
+    if (was_initialized) {
+        // the model is already in use, late initialization must be notified
+        if (!m_initialized)
+            m_rolesFetched = true;
+
         endResetModel();
+    }
 }
 
 /*!
@@ -467,19 +465,19 @@ void LeftJoinModel::setRightModel(QAbstractItemModel* model)
     m_rightModel = model;
     m_roleNames = {};
 
-    connect(m_rightModel, &QAbstractItemModel::modelReset,
-            this, [this]() { initializeIfReady(m_rolesFetched); });
-
-    // see: LeftJoinModel::setLeftModel
-    connect(m_rightModel, &QAbstractItemModel::rowsInserted,
-            this, [this]() { initializeIfReady(m_rolesFetched); });
+    connectInitializationSignals();
 
     emit rightModelChanged();
 
     initializeIfReady(!was_initialized && m_rolesFetched);
 
-    if (was_initialized)
+    if (was_initialized) {
+        // the model is already in use, late initialization must be notified
+        if (!m_initialized)
+            m_rolesFetched = true;
+
         endResetModel();
+    }
 }
 
 /*!
