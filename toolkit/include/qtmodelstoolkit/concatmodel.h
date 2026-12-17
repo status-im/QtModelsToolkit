@@ -3,6 +3,7 @@
 #include <QAbstractListModel>
 #include <QQmlListProperty>
 #include <QQmlParserStatus>
+#include <QPersistentModelIndex>
 #include <QPointer>
 
 #include <unordered_map>
@@ -146,6 +147,33 @@ private:
     };
 
     std::vector<HiddenRows> m_hiddenRows;
+
+    // Move started in the source model but not exposed yet
+    struct Move {
+        int first = 0;
+        int last = -1;
+        int destination = 0;
+
+        // index of the first moved row, updated by the source model just before
+        // notifying the end of the move
+        QPersistentModelIndex firstIndex {};
+
+        // set when another source sharing the same underlying model is already
+        // moved
+        bool sharedModelMoved = false;
+
+        bool isPending() const { return first <= last; }
+
+        // rows are already moved in the source model
+        bool isDone() const {
+            return isPending()
+                    && (sharedModelMoved || firstIndex.row() != first);
+        }
+        int map(int row) const;
+        Move inverted() const;
+    };
+
+    std::vector<Move> m_moves;
 
     // State of layout change per source. Layout changes of multiple sources may
     // overlap, they are exposed as a single one.

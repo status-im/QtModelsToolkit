@@ -405,6 +405,7 @@ void ConcatModel::componentComplete()
 
             // there will be no notification about the end
             if (m_initialized) {
+                m_moves[i] = {};
                 endSourceLayoutChange(i);
                 endSourceReset(i);
             }
@@ -621,8 +622,8 @@ void ConcatModel::initAllModelsSlots()
 // In that case they are changed at the same time and their notifications are
 // interleaved, e.g. rowsAboutToBeRemoved is emitted for all of them first, then
 // rowsRemoved for all of them. Every operation started on ConcatModel has to be
-// completed before starting the next one, therefore insertions, removals and
-// resets are not split between the source's "about to be" signal and the
+// completed before starting the next one, therefore insertions, removals, moves
+// and resets are not split between the source's "about to be" signal and the
 // subsequent one.
 void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
 {
@@ -690,24 +691,52 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
     });
 
     connect(model, &QAbstractItemModel::rowsAboutToBeMoved, this,
-            [this, index](
+            [this, model, index](
                 const QModelIndex&, int sourceStart, int sourceEnd,
                 const QModelIndex&, int destinationRow)
     {
         if (!m_initialized)
             return;
 
-        auto prefix = this->countPrefix(index);
-        this->beginMoveRows({}, sourceStart + prefix, sourceEnd + prefix,
-                            {}, destinationRow + prefix);
+        m_moves[index] = { sourceStart, sourceEnd, destinationRow,
+                           model->index(sourceStart, 0), false };
+
+        // Moves can't be notified during the layout change, must be a part of it
+        if (isLayoutChangeInProgress())
+            m_layoutChanges[index].inProgress = true;
     });
 
-    connect(model, &QAbstractItemModel::rowsMoved, this, [this]
+    connect(model, &QAbstractItemModel::rowsMoved, this, [this, index]
     {
         if (!m_initialized)
             return;
 
-        this->endMoveRows();
+        if (m_layoutChanges[index].inProgress) {
+            endSourceLayoutChange(index);
+            return;
+        }
+
+        // Initialized by another source during that move, the current order is
+        // already exposed.
+        if (!m_moves[index].isPending())
+            return;
+
+        // Other sources being moved share the same underlying model, they must
+        // be exposed with the previous order until their moves are notified.
+        for (auto& move : m_moves)
+            move.sharedModelMoved = move.isPending();
+
+        const auto move = m_moves[index];
+        const auto prefix = this->countPrefix(index);
+
+        const auto valid = this->beginMoveRows(
+                    {}, move.first + prefix, move.last + prefix,
+                    {}, move.destination + prefix);
+
+        m_moves[index] = {};
+
+        if (valid)
+            this->endMoveRows();
     });
 
     connect(model, &QAbstractItemModel::layoutAboutToBeChanged, this,
@@ -812,6 +841,34 @@ void ConcatModel::disconnectModelSlots(QAbstractItemModel* model)
     Q_ASSERT(disconnected);
 }
 
+// Returns position of the given row after the move
+int ConcatModel::Move::map(int row) const
+{
+    const auto count = last - first + 1;
+
+    if (row >= first && row <= last)
+        return destination > last ? row + destination - last - 1
+                                  : row + destination - first;
+
+    if (row > last && row < destination)
+        return row - count;
+
+    if (row >= destination && row < first)
+        return row + count;
+
+    return row;
+}
+
+ConcatModel::Move ConcatModel::Move::inverted() const
+{
+    const auto count = last - first + 1;
+
+    if (destination > last)
+        return { destination - count, destination - 1, first, {}, false };
+
+    return { destination, destination + count - 1, last + 1, {}, false };
+}
+
 bool ConcatModel::isLayoutChangeInProgress() const
 {
     return std::any_of(m_layoutChanges.cbegin(), m_layoutChanges.cend(),
@@ -820,8 +877,15 @@ bool ConcatModel::isLayoutChangeInProgress() const
 
 void ConcatModel::beginSourceLayoutChange(int sourceIndex)
 {
-    if (!isLayoutChangeInProgress())
+    if (!isLayoutChangeInProgress()) {
         emit layoutAboutToBeChanged();
+
+        // Moves can't be notified during the layout change, must be a part of it
+        for (auto i = 0; i < m_sources.size(); ++i) {
+            if (m_moves[i].isPending())
+                m_layoutChanges[i].inProgress = true;
+        }
+    }
 
     auto& change = m_layoutChanges[sourceIndex];
     change.inProgress = true;
@@ -894,8 +958,10 @@ void ConcatModel::endSourceLayoutChange(int sourceIndex)
                    : QModelIndex{});
         }
 
-        // Rows of sources with no layout change are only shifted
-        if (!change.pending && prefix != previousPrefix) {
+        // Rows of sources with no layout change are only moved or shifted
+        const auto move = m_moves[i];
+
+        if (!change.pending && (move.isPending() || prefix != previousPrefix)) {
             for (const QModelIndex& persistentIndex : persistentIndexes) {
                 const auto row = persistentIndex.row() - previousPrefix;
 
@@ -903,11 +969,13 @@ void ConcatModel::endSourceLayoutChange(int sourceIndex)
                     continue;
 
                 from << persistentIndex;
-                to << index(prefix + row, persistentIndex.column());
+                to << index(prefix + (move.isPending() ? move.map(row) : row),
+                            persistentIndex.column());
             }
         }
 
         change = {};
+        m_moves[i] = {};
 
         previousPrefix += previousCounts[i];
         prefix += m_rowCounts[i];
@@ -978,10 +1046,15 @@ int ConcatModel::rowCountInternal() const
 }
 
 // Maps row exposed by the given source to the row of the source model. They
-// differ when the source model contains rows which are not exposed: being
-// removed or just inserted, but not notified yet.
+// differ when the source model contains rows which are not exposed (being
+// removed or just inserted, but not notified yet) or when the rows are moved,
+// but not notified yet.
 int ConcatModel::toSourceRow(int sourceIndex, int row) const
 {
+    // exposed with the previous order until the move is notified
+    if (m_moves[sourceIndex].isDone())
+        return m_moves[sourceIndex].map(row);
+
     const auto& hidden = m_hiddenRows[sourceIndex];
 
     if (hidden.count == 0 || row < hidden.first)
@@ -999,11 +1072,14 @@ int ConcatModel::toSourceRow(int sourceIndex, int row) const
 // Reverse of toSourceRow(), returns -1 for rows which are not exposed
 int ConcatModel::fromSourceRow(int sourceIndex, int row) const
 {
+    const auto& move = m_moves[sourceIndex];
     const auto& hidden = m_hiddenRows[sourceIndex];
     const auto count = m_rowCounts[sourceIndex];
 
-    if (hidden.count != 0 && row >= hidden.first
-            && m_sources[sourceIndex]->model()->rowCount() != count) {
+    if (move.isDone()) {
+        row = move.inverted().map(row);
+    } else if (hidden.count != 0 && row >= hidden.first
+               && m_sources[sourceIndex]->model()->rowCount() != count) {
         if (row < hidden.first + hidden.count)
             return -1;
 
@@ -1019,7 +1095,8 @@ int ConcatModel::fromSourceRow(int sourceIndex, int row) const
 std::pair<int, int> ConcatModel::fromSourceRows(int sourceIndex, int first,
                                                 int last) const
 {
-    if (m_hiddenRows[sourceIndex].count == 0) {
+    if (m_hiddenRows[sourceIndex].count == 0
+            && !m_moves[sourceIndex].isPending()) {
         last = std::min(last, m_rowCounts[sourceIndex] - 1);
 
         if (first < 0 || first > last)
@@ -1053,6 +1130,7 @@ void ConcatModel::fetchRowCounts()
 {
     m_rowCounts.resize(m_sources.size());
     m_hiddenRows.assign(m_sources.size(), {});
+    m_moves.resize(m_sources.size());
     m_layoutChanges.resize(m_sources.size());
     m_resetsInProgress.resize(m_sources.size(), false);
 
