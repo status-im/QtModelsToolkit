@@ -145,6 +145,49 @@ private slots:
         QCOMPARE(model.roleNames(), {});
     }
 
+    void incompleteMappingTest()
+    {
+        TestModel sourceModel({"id", "name", "color"});
+        RolesRenamingModel model;
+
+        QQmlListProperty<RoleRename> mapping = model.mapping();
+
+        RoleRename rename_1, rename_2, rename_3;
+        rename_1.setFrom("id");
+        rename_2.setTo("tokenName");
+        rename_3.setFrom("color");
+        rename_3.setTo("tokenColor");
+        mapping.append(&mapping, &rename_1);
+        mapping.append(&mapping, &rename_2);
+        mapping.append(&mapping, &rename_3);
+
+        MessagesCollector messages;
+        model.setSourceModel(&sourceModel);
+
+        // original names are used
+        QHash<int, QByteArray> expectedRoles1 = {
+            {0, "id"}, {1, "name"}, {2, "tokenColor"}
+        };
+        QCOMPARE(model.roleNames(), expectedRoles1);
+        QCOMPARE(messages.take(), (QStringList{
+                     "RolesRenamingModel: mapping from \"id\" to \"\" is ignored, "
+                     "both names must be set before fetching role names!",
+                     "RolesRenamingModel: mapping from \"\" to \"tokenName\" is "
+                     "ignored, both names must be set before fetching role "
+                     "names!"
+                 }));
+
+        // new names are provided on the next fetch
+        rename_1.setTo("tokenId");
+        rename_2.setFrom("name");
+
+        QHash<int, QByteArray> expectedRoles2 = {
+            {0, "tokenId"}, {1, "tokenName"}, {2, "tokenColor"}
+        };
+        QCOMPARE(model.roleNames(), expectedRoles2);
+        QCOMPARE(messages.take(), QStringList{});
+    }
+
     // Role names are fetched multiple times by consumers, the warning should be
     // printed only once for a given set of source's roles.
     void warningsAreNotRepeatedTest()

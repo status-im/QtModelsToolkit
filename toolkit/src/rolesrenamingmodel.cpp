@@ -131,6 +131,12 @@ QQmlListProperty<RoleRename> RolesRenamingModel::mapping()
 
         model->m_mapping.append(element);
         model->invalidateRoleNames();
+
+        // names may be set later, e.g. when defined via bindings
+        connect(element, &RoleRename::fromChanged,
+                model, &RolesRenamingModel::invalidateRoleNames);
+        connect(element, &RoleRename::toChanged,
+                model, &RolesRenamingModel::invalidateRoleNames);
     };
 
     return list;
@@ -165,8 +171,17 @@ QHash<int, QByteArray> RolesRenamingModel::remap(
 
     QHash<QString, RoleRename*> renameMap;
 
-    for (const auto rename : m_mapping)
+    for (const auto rename : m_mapping) {
+        if (rename->from().isEmpty() || rename->to().isEmpty()) {
+            qWarning().nospace()
+                    << "RolesRenamingModel: mapping from " << rename->from()
+                    << " to " << rename->to() << " is ignored, both names must "
+                       "be set before fetching role names!";
+            continue;
+        }
+
         renameMap.insert(rename->from(), rename);
+    }
 
     QHash<int, QByteArray> remapped;
     remapped.reserve(roles.size());
