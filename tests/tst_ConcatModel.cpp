@@ -1440,6 +1440,116 @@ private slots:
         QCOMPARE(model.data(model.index(2), roleForName(roles, "key")), "4");
     }
 
+    void replacingOneOfSharedSourceModelsTest_data()
+    {
+        QTest::addColumn<bool>("initialized");
+
+        QTest::newRow("initialized") << true;
+        QTest::newRow("not initialized") << false;
+    }
+
+    void replacingOneOfSharedSourceModelsTest()
+    {
+        QFETCH(bool, initialized);
+
+        TestModel sourceModel1(QList<QString>{ "name" });
+        TestModel sourceModel2(QList<QString>{ "name" });
+
+        if (initialized)
+            sourceModel1.append({ "A" });
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source1, source2, source3;
+        source1.setModel(&sourceModel1);
+        source2.setModel(&sourceModel1);
+        source3.setModel(&sourceModel1);
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+        sources.append(&sources, &source3);
+
+        model.componentComplete();
+
+        QAbstractItemModelTester tester(&model);
+
+        source1.setModel(&sourceModel2);
+        source3.setModel(nullptr);
+
+        if (!initialized)
+            sourceModel1.append({ "A" });
+
+        QCOMPARE(model.rowCount(), 1);
+
+        ModelSignalsSpy signalsSpy(&model);
+
+        sourceModel1.append({ "B" });
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(signalsSpy.rowsInsertedSpy.count(), 1);
+
+        sourceModel1.update(0, 0, "C");
+        QCOMPARE(signalsSpy.dataChangedSpy.count(), 1);
+
+        sourceModel2.append({ "D" });
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(signalsSpy.rowsInsertedSpy.count(), 2);
+
+        // the last one using that model
+        source2.setModel(nullptr);
+        QCOMPARE(model.rowCount(), 1);
+
+        const auto signalsCount = signalsSpy.count();
+        sourceModel1.append({ "E" });
+        sourceModel1.update(0, 0, "F");
+        QCOMPARE(signalsSpy.count(), signalsCount);
+
+        // the same model set again
+        source3.setModel(&sourceModel1);
+        QCOMPARE(model.rowCount(), 4);
+
+        sourceModel1.remove(0);
+        QCOMPARE(model.rowCount(), 3);
+
+        auto role = roleForName(model.roleNames(), "name");
+        QCOMPARE(model.data(model.index(0), role), "D");
+        QCOMPARE(model.data(model.index(1), role), "B");
+        QCOMPARE(model.data(model.index(2), role), "E");
+    }
+
+    // Model of one of the sources is replaced by a consumer in response to the
+    // signal caused by the model being replaced.
+    void replacingSharedSourceModelWithinSignalTest()
+    {
+        TestModel sourceModel1({{ "name", { "A", "B" }}});
+        TestModel sourceModel2({{ "name", { "C", "D" }}});
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source1, source2;
+        source1.setModel(&sourceModel1);
+        source2.setModel(&sourceModel1);
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+
+        model.componentComplete();
+
+        QAbstractItemModelTester tester(&model);
+
+        connect(&model, &ConcatModel::dataChanged, &source1,
+                [&] { source1.setModel(&sourceModel2); });
+
+        sourceModel1.update(0, 0, "E");
+        sourceModel1.append({ "F" });
+
+        QCOMPARE(model.rowCount(), 5);
+
+        auto role = roleForName(model.roleNames(), "name");
+        QCOMPARE(model.data(model.index(0), role), "C");
+        QCOMPARE(model.data(model.index(2), role), "E");
+        QCOMPARE(model.data(model.index(4), role), "F");
+    }
+
     void deletingModelsTest()
     {
         QQmlEngine engine;

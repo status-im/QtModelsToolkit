@@ -416,16 +416,15 @@ void ConcatModel::componentComplete()
     if (m_initialized)
         return;
 
+    m_slotsContexts.resize(m_sources.size());
+
     for (auto i = 0; i < m_sources.size(); i++) {
         SourceModel* source = m_sources[i];
 
         connect(source, &SourceModel::modelAboutToBeChanged, this,
-                [this, i, source]()
+                [this, i]()
         {
-            auto model = source->model();
-
-            if (model != nullptr)
-                disconnectModelSlots(model);
+            disconnectModelSlots(i);
 
             // there will be no notification about the end
             if (m_initialized) {
@@ -657,7 +656,12 @@ void ConcatModel::initAllModelsSlots()
 // subsequent one.
 void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
 {
-    connect(model, &QAbstractItemModel::rowsAboutToBeInserted, this,
+    // The same model may be used by multiple sources, separate context allows to
+    // disconnect only the given one.
+    m_slotsContexts[index] = std::make_unique<QObject>();
+    const auto context = m_slotsContexts[index].get();
+
+    connect(model, &QAbstractItemModel::rowsAboutToBeInserted, context,
             [this, index](const QModelIndex &/*parent*/, int first, int last)
     {
         if (!m_initialized)
@@ -668,7 +672,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         m_hiddenRows[index] = { first, last - first + 1 };
     });
 
-    connect(model, &QAbstractItemModel::rowsInserted, this,
+    connect(model, &QAbstractItemModel::rowsInserted, context,
             [this, model, index](const QModelIndex &/*parent*/, int first, int last)
     {
         if (!m_initialized) {
@@ -695,7 +699,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         this->endInsertRows();
     });
 
-    connect(model, &QAbstractItemModel::rowsAboutToBeRemoved, this,
+    connect(model, &QAbstractItemModel::rowsAboutToBeRemoved, context,
             [this, index](const QModelIndex &/*parent*/, int first, int last)
     {
         if (!m_initialized)
@@ -711,7 +715,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         this->endRemoveRows();
     });
 
-    connect(model, &QAbstractItemModel::rowsRemoved, this,
+    connect(model, &QAbstractItemModel::rowsRemoved, context,
             [this, index]
     {
         if (!m_initialized)
@@ -720,7 +724,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         m_hiddenRows[index] = {};
     });
 
-    connect(model, &QAbstractItemModel::rowsAboutToBeMoved, this,
+    connect(model, &QAbstractItemModel::rowsAboutToBeMoved, context,
             [this, index](
                 const QModelIndex&, int sourceStart, int sourceEnd,
                 const QModelIndex&, int destinationRow)
@@ -735,7 +739,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
             m_layoutChanges[index].inProgress = true;
     });
 
-    connect(model, &QAbstractItemModel::rowsMoved, this, [this, index]
+    connect(model, &QAbstractItemModel::rowsMoved, context, [this, index]
     {
         if (!m_initialized)
             return;
@@ -768,14 +772,14 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
             this->endMoveRows();
     });
 
-    connect(model, &QAbstractItemModel::layoutAboutToBeChanged, this,
+    connect(model, &QAbstractItemModel::layoutAboutToBeChanged, context,
             [this, index]
     {
         if (m_initialized)
             beginSourceLayoutChange(index);
     });
 
-    connect(model, &QAbstractItemModel::layoutChanged, this, [this, index]
+    connect(model, &QAbstractItemModel::layoutChanged, context, [this, index]
     {
         if (m_initialized)
             endSourceLayoutChange(index);
@@ -783,7 +787,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
             initializeIfNotEmpty();
     });
 
-    connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this, index]
+    connect(model, &QAbstractItemModel::modelAboutToBeReset, context, [this, index]
     {
         if (!m_initialized)
             return;
@@ -804,7 +808,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         this->endRemoveRows();
     });
 
-    connect(model, &QAbstractItemModel::modelReset, this, [this, model, index]
+    connect(model, &QAbstractItemModel::modelReset, context, [this, model, index]
     {
         auto count = model->rowCount();
 
@@ -843,7 +847,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         }
     });
 
-    connect(model, &QAbstractItemModel::dataChanged, this,
+    connect(model, &QAbstractItemModel::dataChanged, context,
             [this, index](auto& topLeft, const auto& bottomRight, auto& roles)
     {
         if (!m_initialized)
@@ -863,12 +867,9 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
     });
 }
 
-void ConcatModel::disconnectModelSlots(QAbstractItemModel* model)
+void ConcatModel::disconnectModelSlots(int index)
 {
-    Q_ASSERT(model != nullptr);
-    bool disconnected = disconnect(model, nullptr, this, nullptr);
-    Q_UNUSED(disconnected);
-    Q_ASSERT(disconnected);
+    m_slotsContexts[index].reset();
 }
 
 // Returns position of the given row after the move
