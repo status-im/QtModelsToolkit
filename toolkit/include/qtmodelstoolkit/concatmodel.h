@@ -100,6 +100,7 @@ private:
     void connectModelSlots(int index, QAbstractItemModel* model);
     void disconnectModelSlots(QAbstractItemModel* model);
 
+    bool isLayoutChangeInProgress() const;
     void beginSourceLayoutChange(int sourceIndex);
     void endSourceLayoutChange(int sourceIndex);
 
@@ -140,6 +141,22 @@ private:
     };
 
     std::vector<HiddenRows> m_hiddenRows;
+
+    // Move started in the source model but not exposed yet
+    struct Move {
+        int first = 0;
+        int last = -1;
+        int destination = 0;
+
+        // rows are already moved in the source model
+        bool done = false;
+
+        bool isPending() const { return first <= last; }
+        int map(int row) const;
+        Move inverted() const;
+    };
+
+    std::vector<Move> m_moves;
 
     // State of layout change per source. Layout changes of multiple sources may
     // overlap, they are exposed as a single one.

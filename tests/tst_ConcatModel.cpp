@@ -2300,6 +2300,228 @@ private slots:
         QCOMPARE(fromSource, QList<int>({ 0, 1, 2 }));
     }
 
+    void rowsMappingDuringMoveTest()
+    {
+        QQmlEngine engine;
+        ListModelWrapper sourceModel(engine, QJsonArray {
+            QJsonObject {{ "name", "A" }}, QJsonObject {{ "name", "B" }},
+            QJsonObject {{ "name", "C" }}, QJsonObject {{ "name", "D" }}
+        });
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source;
+        source.setModel(sourceModel);
+        sources.append(&sources, &source);
+
+        model.componentComplete();
+
+        QList<int> toSource, fromSource;
+
+        connect(&model, &QAbstractItemModel::rowsAboutToBeMoved, this, [&] {
+            toSource.clear();
+            fromSource.clear();
+
+            for (auto i = 0; i < model.rowCount(); i++) {
+                toSource << model.sourceModelRow(i);
+                fromSource << model.fromSourceRow(sourceModel, i);
+            }
+        });
+
+        // rows are already moved in the source model: "C", "A", "B", "D"
+        sourceModel.move(0, 1, 2);
+        QCOMPARE(toSource, QList<int>({ 1, 2, 0, 3 }));
+        QCOMPARE(fromSource, QList<int>({ 2, 0, 1, 3 }));
+
+        // and back: "A", "B", "C", "D"
+        sourceModel.move(1, 0, 2);
+        QCOMPARE(toSource, QList<int>({ 2, 0, 1, 3 }));
+        QCOMPARE(fromSource, QList<int>({ 1, 2, 0, 3 }));
+    }
+
+    void sharedSourceModelMoveTest_data()
+    {
+        QTest::addColumn<bool>("useProxies");
+        QTest::addColumn<int>("from");
+        QTest::addColumn<int>("to");
+        QTest::addColumn<int>("count");
+        QTest::addColumn<QStringList>("expected");
+
+        for (auto useProxies : { false, true }) {
+            const QByteArray prefix = useProxies ? "proxies, " : "the same model, ";
+
+            QTest::newRow(prefix + "down")
+                    << useProxies << 0 << 2 << 1
+                    << QStringList { "B", "C", "A", "D" };
+            QTest::newRow(prefix + "up")
+                    << useProxies << 3 << 1 << 1
+                    << QStringList { "A", "D", "B", "C" };
+            QTest::newRow(prefix + "multiple rows down")
+                    << useProxies << 0 << 1 << 3
+                    << QStringList { "D", "A", "B", "C" };
+            QTest::newRow(prefix + "multiple rows up")
+                    << useProxies << 2 << 0 << 2
+                    << QStringList { "C", "D", "A", "B" };
+        }
+    }
+
+    // Moves in sources based on the same model are interleaved, they must be
+    // notified one after another, with content consistent with the signals.
+    void sharedSourceModelMoveTest()
+    {
+        QFETCH(bool, useProxies);
+        QFETCH(int, from);
+        QFETCH(int, to);
+        QFETCH(int, count);
+        QFETCH(QStringList, expected);
+
+        QQmlEngine engine;
+        ListModelWrapper sourceModel(engine, QJsonArray {
+            QJsonObject {{ "name", "A" }}, QJsonObject {{ "name", "B" }},
+            QJsonObject {{ "name", "C" }}, QJsonObject {{ "name", "D" }}
+        });
+
+        IdentityModel proxy1, proxy2;
+        proxy1.setSourceModel(sourceModel);
+        proxy2.setSourceModel(sourceModel);
+
+        SourceModel source1, source2;
+        source1.setModel(useProxies ? &proxy1 : sourceModel.model());
+        source2.setModel(useProxies ? &proxy2 : sourceModel.model());
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+
+        model.componentComplete();
+
+        const auto role = roleForName(model.roleNames(), "name");
+        const auto names = [&model, role] {
+            QStringList names;
+
+            for (auto i = 0; i < model.rowCount(); i++)
+                names << model.index(i, 0).data(role).toString();
+
+            return names;
+        };
+
+        const QStringList initial { "A", "B", "C", "D" };
+        QCOMPARE(names(), initial + initial);
+
+        QList<QPersistentModelIndex> indexes;
+        for (auto i = 0; i < model.rowCount(); i++)
+            indexes << model.index(i, 0);
+
+        QAbstractItemModelTester tester(&model);
+
+        // content visible to the consumers for every signal
+        QList<QStringList> contents;
+        const auto storeContent = [&] { contents << names(); };
+
+        connect(&model, &QAbstractItemModel::rowsAboutToBeMoved,
+                this, storeContent);
+        connect(&model, &QAbstractItemModel::rowsMoved, this, storeContent);
+
+        ModelSignalsSpy signalsSpy(&model);
+        sourceModel.move(from, to, count);
+
+        QCOMPARE(signalsSpy.count(), 4);
+        QCOMPARE(signalsSpy.rowsAboutToBeMovedSpy.count(), 2);
+        QCOMPARE(signalsSpy.rowsMovedSpy.count(), 2);
+
+        for (auto i = 0; i < 2; i++) {
+            const auto& arguments = signalsSpy.rowsMovedSpy.at(i);
+            const auto prefix = i * 4;
+
+            QCOMPARE(arguments, signalsSpy.rowsAboutToBeMovedSpy.at(i));
+            QCOMPARE(arguments.at(1), prefix + from);
+            QCOMPARE(arguments.at(2), prefix + from + count - 1);
+            QCOMPARE(arguments.at(4), prefix + (to > from ? to + count : to));
+        }
+
+        QCOMPARE(contents, QList<QStringList>({
+            initial + initial, expected + initial,
+            expected + initial, expected + expected
+        }));
+
+        for (auto i = 0; i < indexes.size(); i++)
+            QCOMPARE(indexes.at(i).data(role).toString(), initial.at(i % 4));
+    }
+
+    void sharedSourceModelMoveWithLayoutChangeTest_data()
+    {
+        QTest::addColumn<bool>("sortingProxyFirst");
+
+        QTest::newRow("sorting proxy connected first") << true;
+        QTest::newRow("sorting proxy connected last") << false;
+    }
+
+    // QSortFilterProxyModel exposes move as a layout change. When it overlaps
+    // with a regular move, they are exposed as a single layout change.
+    void sharedSourceModelMoveWithLayoutChangeTest()
+    {
+        QFETCH(bool, sortingProxyFirst);
+
+        QQmlEngine engine;
+        ListModelWrapper sourceModel(engine, QJsonArray {
+            QJsonObject {{ "name", "A" }}, QJsonObject {{ "name", "B" }},
+            QJsonObject {{ "name", "C" }}
+        });
+
+        QSortFilterProxyModel proxy;
+        SourceModel source1, source2;
+        source1.setModel(sourceModel);
+        source2.setModel(&proxy);
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+
+        if (sortingProxyFirst)
+            proxy.setSourceModel(sourceModel);
+
+        model.componentComplete();
+
+        if (!sortingProxyFirst)
+            proxy.setSourceModel(sourceModel);
+
+        QCOMPARE(model.rowCount(), 6);
+
+        const auto role = roleForName(model.roleNames(), "name");
+
+        QList<QPersistentModelIndex> indexes;
+        for (auto i = 0; i < model.rowCount(); i++)
+            indexes << model.index(i, 0);
+
+        QAbstractItemModelTester tester(&model);
+        ModelSignalsSpy signalsSpy(&model);
+
+        sourceModel.move(0, 2);
+
+        QCOMPARE(signalsSpy.count(), 2);
+        QCOMPARE(signalsSpy.layoutAboutToBeChangedSpy.count(), 1);
+        QCOMPARE(signalsSpy.layoutChangedSpy.count(), 1);
+
+        const QStringList initial { "A", "B", "C" };
+        const QStringList expected { "B", "C", "A" };
+
+        for (auto i = 0; i < model.rowCount(); i++) {
+            QCOMPARE(model.index(i, 0).data(role).toString(), expected.at(i % 3));
+            QCOMPARE(indexes.at(i).data(role).toString(), initial.at(i % 3));
+            QCOMPARE(indexes.at(i).row() / 3, i / 3);
+        }
+
+        // regular moves are still possible afterwards
+        source2.setModel(nullptr);
+        sourceModel.move(0, 2);
+
+        QCOMPARE(signalsSpy.rowsMovedSpy.count(), 1);
+        QCOMPARE(signalsSpy.layoutChangedSpy.count(), 1);
+    }
+
     void sharedSourceModelResetWithPropagateResetsTest()
     {
         TestModel sourceModel(QList<QString>{ "name" });
