@@ -1,8 +1,9 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QHash>
 #include <QPointer>
-#include <QCache>
+#include <QVariant>
 
 namespace qtmt {
 
@@ -60,7 +61,33 @@ private:
     void connectInitializationSignals();
     void connectLeftModelSignals();
     void connectRightModelSignals();
-    void clearCache();
+    void onRightModelReordered();
+
+    // Value of the join role. Numbers are equal regardless of their type, other
+    // values only to values of the same type.
+    struct JoinKey {
+        QVariant value;
+
+        explicit JoinKey(QVariant value);
+
+        bool operator==(const JoinKey& other) const;
+        size_t hash(size_t seed) const;
+
+        friend size_t qHash(const JoinKey& key, size_t seed)
+        {
+            return key.hash(seed);
+        }
+    };
+
+    // lookup in the right model
+    void addToRightIndex(int first, int last) const;
+    void clearRightIndex();
+    int findRightRow(const QVariant& value) const;
+    QVariant rightKey(int row) const;
+    QVariantList rightKeys(int first, int last) const;
+
+    void emitAllRowsChanged(const QVector<int>& roles);
+    void emitJoinedRowsChanged(const QVariantList& keys, const QVector<int>& roles);
 
     int m_rightModelRolesOffset = 0;
     QHash<int, QByteArray> m_leftRoleNames;
@@ -79,9 +106,21 @@ private:
 
     bool m_initialized = false;
 
-    // LRU cache for right model
-    qsizetype m_cacheSize = 1000;
-    mutable QCache<QVariant, QPersistentModelIndex> m_rightModelCache;
+    qsizetype m_cacheSize = 1000; // not used, see cacheSize property
+
+    // Maps key to the first row in the right model with that key. Built on first
+    // use.
+    mutable QHash<JoinKey, int> m_rightIndex;
+    mutable bool m_rightIndexValid = false;
+
+    // Number of rows in the right model known to have unique keys when the index
+    // was dropped because of a change of the order, otherwise -1.
+    int m_rightUniqueKeys = -1;
+
+    // Set between rowsAboutToBe... and corresponding signal of the right model,
+    // when rows can't be remembered
+    bool m_rightModelChanging = false;
+    QVariantList m_removedKeys;
 
     // helpers for handling layoutChanged from source
     QList<QPersistentModelIndex> m_layoutChangePersistentIndexes;
