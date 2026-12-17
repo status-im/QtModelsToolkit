@@ -106,6 +106,9 @@ private:
 
     void replaceSourceRows(int sourceIndex);
 
+    void beginSourceReset(int sourceIndex);
+    void endSourceReset(int sourceIndex);
+
     int rowCountInternal() const;
     int toSourceRow(int sourceIndex, int row) const;
     int fromSourceRow(int sourceIndex, int row) const;
@@ -159,6 +162,10 @@ private:
     };
 
     std::vector<LayoutChange> m_layoutChanges;
+
+    // Used when resets are propagated. Resets of multiple sources may overlap,
+    // they are exposed as a single one.
+    std::vector<bool> m_resetsInProgress;
 };
 
 } // namespace qtmt
