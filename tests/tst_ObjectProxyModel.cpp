@@ -20,6 +20,26 @@
 
 using namespace qtmt;
 
+// Type with meta-object differing between instances.
+class VaryingObject : public QQmlPropertyMap
+{
+    Q_OBJECT
+
+public:
+    explicit VaryingObject(QObject* parent = nullptr)
+        : QQmlPropertyMap(this, parent)
+    {
+        static int instances = 0;
+        const int id = instances++;
+
+        for (int i = 0; i < id % 3; i++)
+            insert(QStringLiteral("padding%1").arg(i), -1);
+
+        insert(QStringLiteral("extraValue"), 100);
+        insert(QStringLiteral("otherValue"), 200);
+    }
+};
+
 class TestObjectProxyModel: public QObject
 {
     Q_OBJECT
@@ -1107,6 +1127,85 @@ private slots:
 
         const auto extraValueRole = roleForName(model.roleNames(), "extraValue");
         QCOMPARE(model.index(0, 0).data(extraValueRole), 2);
+    }
+
+    void exposedPropertiesLayoutTest() {
+        qmlRegisterType<VaryingObject>("ObjectProxyModelTest", 1, 0, "VaryingObject");
+
+        QQmlEngine engine;
+
+        // the same properties at different positions
+        QQmlComponent delegate1(&engine);
+        delegate1.setData(R"(
+            import QtQml 2.15
+            QtObject {
+                property int extraValue: 100
+                property int otherValue: 200
+            }
+        )", QUrl());
+
+        QQmlComponent delegate2(&engine);
+        delegate2.setData(R"(
+            import QtQml 2.15
+            QtObject {
+                property int otherValue: 200
+                property int padding: -1
+                property int extraValue: 100
+            }
+        )", QUrl());
+
+        // position different in every instance
+        QQmlComponent delegate3(&engine);
+        delegate3.setData(R"(
+            import ObjectProxyModelTest 1.0
+            VaryingObject {}
+        )", QUrl());
+
+        ListModelWrapper sourceModel(engine, R"([
+            { "name": "0" }, { "name": "1" }, { "name": "2" }, { "name": "3" }
+        ])");
+
+        ObjectProxyModel model;
+        model.setSourceModel(sourceModel);
+        model.setExposedRoles({ QStringLiteral("extraValue"),
+                                QStringLiteral("otherValue"),
+                                QStringLiteral("undefined") });
+
+        const auto extraRole = roleForName(model.roleNames(), "extraValue");
+        const auto otherRole = roleForName(model.roleNames(), "otherValue");
+        const auto undefinedRole = roleForName(model.roleNames(), "undefined");
+
+        for (auto delegate : { &delegate1, &delegate2, &delegate3, &delegate1 }) {
+            model.setDelegate(delegate);
+
+            for (int i = 0; i < model.rowCount(); i++) {
+                const auto index = model.index(i, 0);
+
+                QVERIFY(model.proxyObject(i));
+                QCOMPARE(index.data(extraRole), 100);
+                QCOMPARE(index.data(otherRole), 200);
+                QVERIFY(!index.data(undefinedRole).isValid());
+            }
+
+            QCoreApplication::processEvents();
+
+            for (int i = 0; i < model.rowCount(); i++) {
+                QSignalSpy spy(&model, &ObjectProxyModel::dataChanged);
+
+                model.proxyObject(i)->setProperty("otherValue", 300 + i);
+                QCoreApplication::processEvents();
+
+                QCOMPARE(spy.count(), 1);
+                QCOMPARE(spy.at(0).at(0), model.index(i, 0));
+                QCOMPARE(spy.at(0).at(1), model.index(i, 0));
+                QCOMPARE(model.index(i, 0).data(otherRole), 300 + i);
+                QCOMPARE(model.index(i, 0).data(extraRole), 100);
+            }
+
+            // properties added dynamically are not a part of the meta-object
+            model.proxyObject(1)->setProperty("undefined", 5);
+            QCOMPARE(model.index(1, 0).data(undefinedRole), 5);
+        }
     }
 };
 

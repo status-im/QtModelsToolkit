@@ -1,11 +1,12 @@
 #include "qtmodelstoolkit/objectproxymodel.h"
 
 #include <QDebug>
+#include <QMetaMethod>
 #include <QQmlContext>
 #include <QQmlEngine>
-#include <QQmlProperty>
 #include <QQmlPropertyMap>
 #include <QRegularExpression>
+#include <QSet>
 
 #include <algorithm>
 #include <utility>
@@ -121,10 +122,19 @@ QVariant ObjectProxyModel::data(const QModelIndex& index, int role) const
     if (!checkIndex(index, CheckIndexOption::IndexIsValid))
         return {};
 
-    if (m_delegate && m_exposedRolesSet.contains(role)) {
+    const auto propertyIndex = m_exposedRolesMap.value(role, -1);
+
+    if (m_delegate && propertyIndex != -1) {
         const auto proxy = this->proxyObject(index.row());
-        if (proxy != nullptr)
-            return proxy->property(m_roleNames[role]);
+
+        if (proxy != nullptr) {
+            const auto& exposedProperty = m_exposedProperties[propertyIndex];
+            const auto property = findProperty(proxy, exposedProperty);
+
+            // fallback for dynamic properties
+            return property.isValid() ? property.read(proxy)
+                                      : proxy->property(exposedProperty.name);
+        }
     }
 
     return QIdentityProxyModel::data(index, role);
@@ -297,6 +307,10 @@ void ObjectProxyModel::setExposedRoles(const QStringList& exposedRoles)
     const auto previousEntries = m_container.takeAll();
 
     m_exposedRoles = exposedRoles;
+    m_exposedProperties.clear();
+
+    for (const auto& exposedRole : exposedRoles)
+        m_exposedProperties.push_back({ exposedRole.toUtf8() });
 
     if (hasSource)
         endResetModel();
@@ -358,10 +372,16 @@ QObject* ObjectProxyModel::proxyObject(int index) const
     auto tracker = std::make_unique<RowChangeTracker>(
                 const_cast<ObjectProxyModel*>(this));
 
-    for (auto& exposedRole : m_exposedRoles) {
-        QQmlProperty prop(instance, exposedRole, m_delegate->engine());
+    static const auto onChangedSlot = RowChangeTracker::staticMetaObject.method(
+                RowChangeTracker::staticMetaObject.indexOfSlot("onChanged()"));
 
-        prop.connectNotifySignal(tracker.get(), SLOT(onChanged()));
+    if (instance != nullptr) {
+        for (const auto& exposedProperty : m_exposedProperties) {
+            const auto property = findProperty(instance, exposedProperty);
+
+            if (property.hasNotifySignal())
+                connect(instance, property.notifySignal(), tracker.get(), onChangedSlot);
+        }
     }
 
     entry.proxy.reset(instance);
@@ -425,6 +445,25 @@ void ObjectProxyModel::resetInternalData()
     m_dataChangedQueued = false;
 }
 
+/*
+    Finds the property using the position found previously. All instances of a QML
+    component share the same layout, so looking up by name, whose cost grows with
+    the number of properties, is usually done only once.
+*/
+QMetaProperty ObjectProxyModel::findProperty(const QObject* instance,
+                                             const ExposedProperty& property)
+{
+    const auto metaObject = instance->metaObject();
+    const auto candidate = metaObject->property(property.index);
+
+    if (candidate.isValid() && property.name == candidate.name())
+        return candidate;
+
+    property.index = metaObject->indexOfProperty(property.name);
+
+    return metaObject->property(property.index);
+}
+
 void ObjectProxyModel::queueDataChanged()
 {
     if (!m_dataChangedQueued) {
@@ -438,7 +477,7 @@ void ObjectProxyModel::emitQueuedDataChanged()
 {
     m_dataChangedQueued = false;
 
-    if (m_exposedRolesSet.isEmpty())
+    if (m_exposedRolesMap.isEmpty())
         return;
 
     const auto count = std::min(rowCount(), static_cast<int>(m_container.size()));
@@ -460,8 +499,8 @@ void ObjectProxyModel::emitQueuedDataChanged()
     if (first == -1)
         return;
 
-    QVector<int> roles(m_exposedRolesSet.cbegin(),
-                       m_exposedRolesSet.cend());
+    QVector<int> roles(m_exposedRolesMap.keyBegin(),
+                       m_exposedRolesMap.keyEnd());
 
     // Single range covering all changed rows instead of a signal per row, to not
     // trigger e.g. sorting in attached proxies multiple times.
@@ -475,11 +514,11 @@ void ObjectProxyModel::emitAllDataChanged()
     if (count == 0)
         return;
 
-    if (m_exposedRolesSet.isEmpty())
+    if (m_exposedRolesMap.isEmpty())
         return;
 
-    QVector<int> roles(m_exposedRolesSet.cbegin(),
-                       m_exposedRolesSet.cend());
+    QVector<int> roles(m_exposedRolesMap.keyBegin(),
+                       m_exposedRolesMap.keyEnd());
 
     emit this->dataChanged(index(0, 0), index(count - 1, 0), roles);
 }
@@ -495,7 +534,7 @@ void ObjectProxyModel::initRoles()
 void ObjectProxyModel::updateRoleNames()
 {
     m_roleNames.clear();
-    m_exposedRolesSet.clear();
+    m_exposedRolesMap.clear();
     m_rowDataComponent.reset();
 
     if (sourceModel() == nullptr)
@@ -515,15 +554,14 @@ void ObjectProxyModel::updateRoleNames()
 
     auto maxRoleKey = *maxElementIt;
 
-    for (auto& exposedRole : std::as_const(m_exposedRoles)) {
-
-        auto exposedRoleByteArray = exposedRole.toUtf8();
+    for (std::size_t i = 0; i < m_exposedProperties.size(); i++) {
+        const auto& exposedRoleByteArray = m_exposedProperties[i].name;
         auto keys = roles.keys(exposedRoleByteArray);
 
         if (!keys.empty()) {
             auto key = keys.first();
 
-            m_exposedRolesSet.insert(key);
+            m_exposedRolesMap.insert(key, static_cast<int>(i));
 
             continue;
         }
@@ -531,7 +569,7 @@ void ObjectProxyModel::updateRoleNames()
         auto newRole = ++maxRoleKey;
 
         roles.insert(newRole, exposedRoleByteArray);
-        m_exposedRolesSet.insert(newRole);
+        m_exposedRolesMap.insert(newRole, static_cast<int>(i));
     }
 
     m_roleNames = roles;

@@ -1,12 +1,13 @@
 #pragma once
 
 #include <QIdentityProxyModel>
+#include <QMetaProperty>
 #include <QPointer>
 #include <QQmlComponent>
 #include <QQmlContext>
-#include <QSet>
 
 #include <memory>
+#include <vector>
 
 #include "modelsyncedcontainer.h"
 
@@ -73,6 +74,18 @@ private:
 
     friend class RowChangeTracker;
 
+    // Property of delegate's instances being a source of an exposed role.
+    struct ExposedProperty {
+        QByteArray name;
+
+        // Position of the property, usually the same in all instances. It's only
+        // a hint, verified on every use.
+        mutable int index = -1;
+    };
+
+    static QMetaProperty findProperty(const QObject* instance,
+                                      const ExposedProperty& property);
+
     void queueDataChanged();
 
     QObject* createRowData(QQmlEngine* engine) const;
@@ -93,9 +106,10 @@ private:
 
     QStringList m_expectedRoles;
     QStringList m_exposedRoles;
+    std::vector<ExposedProperty> m_exposedProperties; // matches m_exposedRoles
 
     QHash<int, QByteArray> m_roleNames;
-    QSet<int> m_exposedRolesSet;
+    QHash<int, int> m_exposedRolesMap; // role to index in m_exposedProperties
 
     // Type of the "model" object shared by all rows, created on first use.
     mutable std::unique_ptr<QQmlComponent> m_rowDataComponent;
