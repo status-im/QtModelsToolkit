@@ -313,12 +313,16 @@ void LeftJoinModel::connectRightModelSignals()
         }
 
         clearCache();
-        emit dataChanged(index(0), index(rowCount() - 1), rolesTranslated);
+
+        if (const auto count = rowCount())
+            emit dataChanged(index(0), index(count - 1), rolesTranslated);
     });
 
     auto emitJoinedRolesChanged = [this] {
         clearCache();
-        emit dataChanged(index(0), index(rowCount() - 1), m_joinedRoles);
+
+        if (const auto count = rowCount())
+            emit dataChanged(index(0), index(count - 1), m_joinedRoles);
     };
 
     connect(m_rightModel, &QAbstractItemModel::rowsRemoved, this,

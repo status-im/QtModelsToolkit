@@ -1536,6 +1536,35 @@ private slots:
         QCOMPARE(model.data(model.index(1, 0), 2), QString("Community B"));
     }
 
+    void rightModelChangesWithEmptyLeftModelTest()
+    {
+        TestModel leftModel(QList<QString>{ "title", "communityId" });
+
+        TestModel rightModel({
+            { "name", { "Community 1", "Community 2" }},
+            { "communityId", { "community_1", "community_2" }}
+        });
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        QCOMPARE(model.rowCount(), 0);
+        QCOMPARE(model.roleNames().count(), 3);
+
+        QSignalSpy dataChangedSpy(&model, &LeftJoinModel::dataChanged);
+
+        rightModel.update(0, 0, "Community 1 Updated");
+        rightModel.update(0, 1, "community_3");
+        rightModel.append({ "Community 4", "community_4" });
+        rightModel.remove(1);
+
+        QCOMPARE(dataChangedSpy.count(), 0);
+    }
+
     void cacheTest()
     {
         TestModel leftModel({
