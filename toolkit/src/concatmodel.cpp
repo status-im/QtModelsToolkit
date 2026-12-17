@@ -37,6 +37,10 @@ namespace qtmt {
     (because on first insertion some roles may be not yet available via
     roleNames() on other models).
 
+    A source model is expected to provide either no roles at all, as an empty
+    ListModel does, or the complete set of them. Roles added later to the already
+    existing ones, without a reset of the source model, are not supported.
+
     Additionally the model introduces an extra role with a name configurable via
     \l {ConcatModel::markerRoleName}. Value of this role may be set separately
     for each source model in \l {SourceModel} wrapper. This allows to easily
@@ -451,6 +455,8 @@ void ConcatModel::componentComplete()
                 initRolesMapping(i, model);
 
                 endInsertRows();
+            } else {
+                initRolesMapping(i, model);
             }
 
             connectModelSlots(i, model);
