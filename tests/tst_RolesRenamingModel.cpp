@@ -188,6 +188,33 @@ private slots:
         QCOMPARE(messages.take(), QStringList{});
     }
 
+    void roleMappedMultipleTimesTest()
+    {
+        TestModel sourceModel({"id", "name", "color"});
+        RolesRenamingModel model;
+
+        QQmlListProperty<RoleRename> mapping = model.mapping();
+
+        RoleRename rename_1, rename_2;
+        rename_1.setFrom("id");
+        rename_1.setTo("tokenId");
+        rename_2.setFrom("id");
+        rename_2.setTo("key");
+        mapping.append(&mapping, &rename_1);
+        mapping.append(&mapping, &rename_2);
+
+        MessagesCollector messages;
+        model.setSourceModel(&sourceModel);
+
+        QHash<int, QByteArray> expectedRoles = {
+            {0, "key"}, {1, "name"}, {2, "color"}
+        };
+        QCOMPARE(model.roleNames(), expectedRoles);
+        QCOMPARE(messages.take(), QStringList{
+                     "RolesRenamingModel: role \"id\" is mapped multiple times, "
+                     "the last mapping is used!" });
+    }
+
     void nullInMappingTest()
     {
         TestModel sourceModel({"id", "name", "color"});

@@ -192,6 +192,12 @@ QHash<int, QByteArray> RolesRenamingModel::remap(
             continue;
         }
 
+        if (renameMap.contains(rename->from())) {
+            qWarning().nospace()
+                    << "RolesRenamingModel: role " << rename->from()
+                    << " is mapped multiple times, the last mapping is used!";
+        }
+
         renameMap.insert(rename->from(), rename);
     }
 
