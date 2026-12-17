@@ -436,6 +436,68 @@ private slots:
         QCOMPARE(dataChangedSpy.count(), 0);
     }
 
+    void dataChangeWithEmptyRolesTest()
+    {
+        TestModel sourceModel1({{ "name", { "A", "B" }}});
+        TestModel sourceModel2({{ "name", { "C", "D", "E" }}});
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source1, source2;
+        source1.setModel(&sourceModel1);
+        source2.setModel(&sourceModel2);
+
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+
+        model.componentComplete();
+
+        QSignalSpy dataChangedSpy(&model, &ConcatModel::dataChanged);
+
+        // empty list of roles means that all roles may have changed
+        emit sourceModel2.dataChanged(sourceModel2.index(1, 0),
+                                      sourceModel2.index(2, 0));
+
+        QCOMPARE(dataChangedSpy.count(), 1);
+        QCOMPARE(dataChangedSpy.at(0).at(0).toModelIndex(), model.index(3, 0));
+        QCOMPARE(dataChangedSpy.at(0).at(1).toModelIndex(), model.index(4, 0));
+        QVERIFY(dataChangedSpy.at(0).at(2).value<QVector<int>>().isEmpty());
+
+        // not empty list, but none of the roles is exposed
+        emit sourceModel2.dataChanged(sourceModel2.index(1, 0),
+                                      sourceModel2.index(2, 0), { 12345 });
+        QCOMPARE(dataChangedSpy.count(), 1);
+    }
+
+    void dataChangeWithEmptyRolesBeforeInitializationTest()
+    {
+        TestModel sourceModel(QList<QString>{ "name" });
+
+        // connected before the concat model, so the change is notified when the
+        // inserted row is not known to the concat model yet
+        connect(&sourceModel, &QAbstractItemModel::rowsInserted, this,
+                [&sourceModel](const QModelIndex&, int first, int last) {
+            emit sourceModel.dataChanged(sourceModel.index(first, 0),
+                                         sourceModel.index(last, 0));
+        });
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source;
+        source.setModel(&sourceModel);
+        sources.append(&sources, &source);
+
+        model.componentComplete();
+
+        QSignalSpy dataChangedSpy(&model, &ConcatModel::dataChanged);
+        sourceModel.append({ "A" });
+
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(dataChangedSpy.count(), 0);
+    }
+
     void dataInsertionTest()
     {
         QQmlEngine engine;

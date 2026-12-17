@@ -787,10 +787,15 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
     connect(model, &QAbstractItemModel::dataChanged, this,
             [this, index](auto& topLeft, const auto& bottomRight, auto& roles)
     {
+        if (!m_initialized)
+            return;
+
         auto prefix = this->countPrefix(index);
         auto rolesMapped = mapFromSourceRoles(index, roles);
 
-        if (rolesMapped.empty())
+        // Empty roles in the source's signal means that all roles may have
+        // changed, it must be distinguished from lack of exposed roles.
+        if (rolesMapped.empty() && !roles.empty())
             return;
 
         emit this->dataChanged(this->index(prefix + topLeft.row()),
