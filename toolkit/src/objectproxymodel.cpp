@@ -238,8 +238,9 @@ QHash<int, QByteArray> ObjectProxyModel::roleNames() const
     in order to transform the source data in-place, overriding existing roles,
     or/and by exposing new roles.
 
-    The delegate cannot be changed while its instance is being created, e.g. from
-    \c Component.onCompleted. Such change is ignored with a warning.
+    The delegate, \l expectedRoles and \l exposedRoles cannot be changed while the
+    delegate's instance is being created, e.g. from \c Component.onCompleted. Such
+    change is ignored with a warning.
 */
 QQmlComponent* ObjectProxyModel::delegate() const
 {
@@ -263,13 +264,15 @@ void ObjectProxyModel::setDelegate(QQmlComponent* delegate)
 
 void ObjectProxyModel::setExpectedRoles(const QStringList& expectedRoles)
 {
-    if (m_expectedRoles == expectedRoles)
+    if (m_expectedRoles == expectedRoles || !isChangeAllowed("expectedRoles"))
         return;
 
     bool hasSource = sourceModel() != nullptr;
 
     if (hasSource)
         beginResetModel();
+
+    releaseRowObjects(); // bound to the previous roles
 
     m_expectedRoles = expectedRoles;
 
@@ -292,13 +295,15 @@ const QStringList& ObjectProxyModel::expectedRoles() const
 
 void ObjectProxyModel::setExposedRoles(const QStringList& exposedRoles)
 {
-    if (m_exposedRoles == exposedRoles)
+    if (m_exposedRoles == exposedRoles || !isChangeAllowed("exposedRoles"))
         return;
 
     bool hasSource = sourceModel() != nullptr;
 
     if (hasSource)
         beginResetModel();
+
+    releaseRowObjects(); // bound to the previous roles
 
     m_exposedRoles = exposedRoles;
 
