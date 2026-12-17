@@ -35,6 +35,14 @@ void MovableModel::setSourceModel(QAbstractItemModel* sourceModel)
     endResetModel();
 }
 
+/*!
+    \qmlproperty QAbstractItemModel* MovableModel::sourceModel
+
+    The model whose rows are exposed. When the model is destroyed, the property
+    is set to null and the proxy is reset asynchronously, after returning to the
+    event loop. Until then the proxy has no rows if the order was synced, otherwise
+    the rows are exposed as empty ones.
+*/
 QAbstractItemModel* MovableModel::sourceModel() const
 {
     return m_sourceModel;
@@ -438,6 +446,20 @@ void MovableModel::connectSignalsForSyncedState()
 
     connect(m_sourceModel, &QAbstractItemModel::modelReset, this,
             &MovableModel::endResetModel);
+
+    // Other objects using that model (e.g. proxies) may not know yet that it's
+    // destroyed, notifying immediately may lead to accessing it via them.
+    connect(m_sourceModel, &QObject::destroyed, this, [this] {
+        // replaced in the meantime
+        if (m_sourceModel)
+            return;
+
+        beginResetModel();
+        syncOrderInternal();
+        endResetModel();
+
+        emit sourceModelChanged();
+    }, Qt::QueuedConnection);
 
     disconnect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
             &MovableModel::desyncedSourceDataChanged);

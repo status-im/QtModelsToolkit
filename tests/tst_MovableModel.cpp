@@ -245,6 +245,84 @@ private slots:
         QCOMPARE(syncedChangedSpy.count(), 1);
     }
 
+    void sourceModelDestroyedTest_data()
+    {
+        QTest::addColumn<bool>("desynced");
+
+        QTest::newRow("synced") << false;
+        QTest::newRow("desynced") << true;
+    }
+
+    void sourceModelDestroyedTest()
+    {
+        QFETCH(bool, desynced);
+
+        auto sourceModel = std::make_unique<TestModel>(
+            QList<QPair<QString, QVariantList>> {
+                { "name", { "a", "b", "c" }}
+            });
+
+        MovableModel model;
+        model.setSourceModel(sourceModel.get());
+
+        if (desynced)
+            model.move(0, 2);
+
+        ModelSignalsSpy signalsSpy(&model);
+        QSignalSpy sourceModelChangedSpy(
+                    &model, &MovableModel::sourceModelChanged);
+        QSignalSpy syncedChangedSpy(&model, &MovableModel::syncedChanged);
+
+        sourceModel.reset();
+
+        // other users of the source model may be not notified yet, so the
+        // model is cleared asynchronously
+        QCOMPARE(signalsSpy.count(), 0);
+
+        QCoreApplication::processEvents();
+
+        QCOMPARE(signalsSpy.count(), 2);
+        QCOMPARE(signalsSpy.modelAboutToBeResetSpy.count(), 1);
+        QCOMPARE(signalsSpy.modelResetSpy.count(), 1);
+        QCOMPARE(sourceModelChangedSpy.count(), 1);
+        QCOMPARE(syncedChangedSpy.count(), desynced ? 1 : 0);
+
+        QCOMPARE(model.sourceModel(), nullptr);
+        QCOMPARE(model.synced(), true);
+        QCOMPARE(model.rowCount(), 0);
+        QCOMPARE(model.order(), QVector<int>{});
+    }
+
+    void sourceModelDestroyedAndReplacedTest()
+    {
+        auto sourceModel = std::make_unique<TestModel>(
+            QList<QPair<QString, QVariantList>> {
+                { "name", { "a", "b", "c" }}
+            });
+
+        TestModel sourceModel2(QList<QPair<QString, QVariantList>> {
+            { "name", { "d", "e" }}
+        });
+
+        MovableModel model;
+        model.setSourceModel(sourceModel.get());
+        model.move(0, 2);
+
+        sourceModel.reset();
+        model.setSourceModel(&sourceModel2);
+
+        ModelSignalsSpy signalsSpy(&model);
+        QSignalSpy sourceModelChangedSpy(
+                    &model, &MovableModel::sourceModelChanged);
+
+        QCoreApplication::processEvents();
+
+        QCOMPARE(signalsSpy.count(), 0);
+        QCOMPARE(sourceModelChangedSpy.count(), 0);
+        QCOMPARE(model.sourceModel(), &sourceModel2);
+        QVERIFY(isSame(&model, &sourceModel2));
+    }
+
     void moveDownTest()
     {
         QQmlEngine engine;
