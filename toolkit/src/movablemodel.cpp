@@ -358,19 +358,17 @@ void MovableModel::sourceRowsAboutToBeRemoved(const QModelIndex& parent,
     for (std::size_t i = 1; i < indicesToRemove.size(); i++) {
         auto idxToRemove = indicesToRemove[i];
 
-        auto idxDiff = idxToRemove - sequenceEnd;
-        if (idxDiff == 1)
+        if (idxToRemove - sequenceEnd == 1) {
             sequenceEnd = idxToRemove;
-
-        if (idxDiff != 1 || i == indicesToRemove.size() - 1) {
-            sequences.emplace_back(sequenceBegin, sequenceEnd);
-            sequenceBegin = idxToRemove;
-            sequenceEnd = idxToRemove;
+            continue;
         }
+
+        sequences.emplace_back(sequenceBegin, sequenceEnd);
+        sequenceBegin = idxToRemove;
+        sequenceEnd = idxToRemove;
     }
 
-    if (sequences.empty())
-        sequences.emplace_back(sequenceBegin, sequenceEnd);
+    sequences.emplace_back(sequenceBegin, sequenceEnd);
 
     auto end = sequences.crend();
 

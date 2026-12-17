@@ -449,6 +449,51 @@ private slots:
         QCOMPARE(signalsSpy.rowsRemovedSpy.at(1).at(2), 1);
     }
 
+    void removalOfScatteredRowsTest()
+    {
+        QQmlEngine engine;
+
+        ListModelWrapper sourceModel(engine, R"([
+            { "name": "A", "subname": "a1" },
+            { "name": "A", "subname": "a2" },
+            { "name": "B", "subname": "b1" },
+            { "name": "C", "subname": "c1" },
+            { "name": "C", "subname": "c2" },
+            { "name": "C", "subname": "c3" }
+        ])");
+
+        MovableModel model;
+        model.setSourceModel(sourceModel);
+
+        // a1, b1, c1, a2, c2, c3
+        model.move(1, 3);
+
+        ModelSignalsSpy signalsSpy(&model);
+
+        // a1 and a2 are adjacent in the source but not in the proxy
+        sourceModel.remove(0, 2);
+
+        ListModelWrapper expected(engine, R"([
+            { "name": "B", "subname": "b1" },
+            { "name": "C", "subname": "c1" },
+            { "name": "C", "subname": "c2" },
+            { "name": "C", "subname": "c3" }
+        ])");
+
+        QCOMPARE(model.rowCount(), 4);
+        QVERIFY(isSame(&model, expected));
+
+        QCOMPARE(signalsSpy.count(), 4);
+        QCOMPARE(signalsSpy.rowsAboutToBeRemovedSpy.count(), 2);
+        QCOMPARE(signalsSpy.rowsRemovedSpy.count(), 2);
+
+        QCOMPARE(signalsSpy.rowsRemovedSpy.at(0).at(1), 3);
+        QCOMPARE(signalsSpy.rowsRemovedSpy.at(0).at(2), 3);
+
+        QCOMPARE(signalsSpy.rowsRemovedSpy.at(1).at(1), 0);
+        QCOMPARE(signalsSpy.rowsRemovedSpy.at(1).at(2), 0);
+    }
+
     void dataChangeWhenSyncedTest()
     {
         QQmlEngine engine;
