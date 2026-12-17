@@ -7,8 +7,10 @@
 #include <QSortFilterProxyModel>
 #include <QTest>
 
+#include <algorithm>
 #include <memory>
 #include <set>
+#include <vector>
 
 #include <qtmodelstoolkit/concatmodel.h>
 #include <qtmodelstoolkit/testing/listmodelwrapper.h>
@@ -68,6 +70,114 @@ public:
 
 private:
     QStringList m_names;
+};
+
+// Tree emitting granular signals, including moves between levels
+class TreeModel : public QAbstractItemModel {
+    struct Node {
+        QString name;
+        Node* parent = nullptr;
+        std::vector<std::unique_ptr<Node>> children;
+    };
+
+public:
+    explicit TreeModel(const QStringList& names) {
+        for (const auto& name : names)
+            insert(name, rowCount(), {});
+    }
+
+    QModelIndex index(int row, int column,
+                      const QModelIndex& parent = {}) const override {
+        if (!hasIndex(row, column, parent))
+            return {};
+        return createIndex(row, column, node(parent)->children[row].get());
+    }
+
+    QModelIndex parent(const QModelIndex& index) const override {
+        return index.isValid() ? indexOf(node(index)->parent) : QModelIndex{};
+    }
+
+    int rowCount(const QModelIndex& parent = {}) const override {
+        return static_cast<int>(node(parent)->children.size());
+    }
+
+    int columnCount(const QModelIndex& = {}) const override {
+        return 1;
+    }
+
+    QVariant data(const QModelIndex& index, int role) const override {
+        return index.isValid() && role == Qt::UserRole ? node(index)->name
+                                                       : QVariant{};
+    }
+
+    QHash<int, QByteArray> roleNames() const override {
+        return {{ Qt::UserRole, "name" }};
+    }
+
+    void insert(const QString& name, int row, const QModelIndex& parent) {
+        auto newNode = std::make_unique<Node>();
+        newNode->name = name;
+        newNode->parent = node(parent);
+
+        beginInsertRows(parent, row, row);
+        auto& children = node(parent)->children;
+        children.insert(children.begin() + row, std::move(newNode));
+        endInsertRows();
+    }
+
+    void remove(int row, const QModelIndex& parent) {
+        beginRemoveRows(parent, row, row);
+        auto& children = node(parent)->children;
+        children.erase(children.begin() + row);
+        endRemoveRows();
+    }
+
+    void rename(const QString& name, const QModelIndex& index) {
+        node(index)->name = name;
+        emit dataChanged(index, index, { Qt::UserRole });
+    }
+
+    // destination row as in beginMoveRows
+    void move(const QModelIndex& from, int row, const QModelIndex& to,
+              int destinationRow) {
+        auto source = node(from);
+        auto destination = node(to);
+
+        QVERIFY(beginMoveRows(from, row, row, to, destinationRow));
+
+        auto moved = std::move(source->children[row]);
+        source->children.erase(source->children.begin() + row);
+
+        if (source == destination && destinationRow > row)
+            destinationRow--;
+
+        moved->parent = destination;
+        destination->children.insert(
+                    destination->children.begin() + destinationRow,
+                    std::move(moved));
+        endMoveRows();
+    }
+
+private:
+    Node* node(const QModelIndex& index) const {
+        return index.isValid() ? static_cast<Node*>(index.internalPointer())
+                               : m_root.get();
+    }
+
+    QModelIndex indexOf(Node* node) const {
+        if (node == m_root.get())
+            return {};
+
+        const auto& siblings = node->parent->children;
+        const auto it = std::find_if(siblings.cbegin(), siblings.cend(),
+                                     [node](const auto& sibling) {
+            return sibling.get() == node;
+        });
+
+        return createIndex(static_cast<int>(it - siblings.cbegin()), 0, node);
+    }
+
+    std::unique_ptr<Node> m_root = std::make_unique<Node>();
 };
 
 } // unnamed namespace
@@ -2493,6 +2603,82 @@ private slots:
 
     // Two sources based on the same model are reset at the same time, calls from
     // both are interleaved.
+    // Only top-level rows of tree models are exposed
+    void nestedRowsTest()
+    {
+        TreeModel treeModel({ "A", "B", "C" });
+        TestModel sourceModel(QList<QPair<QString, QVariantList>>{{ "name", { "D" }}});
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source1, source2, source3;
+        source1.setModel(&treeModel);
+        source2.setModel(&sourceModel);
+        source3.setModel(&treeModel);
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+        sources.append(&sources, &source3);
+
+        model.componentComplete();
+
+        QAbstractItemModelTester tester(&model);
+        const auto role = roleForName(model.roleNames(), "name");
+
+        auto names = [&] {
+            QStringList names;
+            for (auto i = 0; i < model.rowCount(); i++)
+                names << model.data(model.index(i), role).toString();
+            return names.join("");
+        };
+
+        QCOMPARE(names(), "ABCDABC");
+        QCOMPARE(model.rowCount(model.index(0)), 0);
+
+        ModelSignalsSpy signalsSpy(&model);
+        const auto parent = [&] { return treeModel.index(1, 0); };
+
+        // changes within the nested level
+        treeModel.insert("E", 0, parent());
+        treeModel.insert("F", 1, parent());
+        treeModel.insert("G", 2, parent());
+        treeModel.rename("H", treeModel.index(0, 0, parent()));
+        treeModel.move(parent(), 0, parent(), 3);
+        treeModel.remove(0, parent());
+
+        QCOMPARE(signalsSpy.count(), 0);
+        QCOMPARE(names(), "ABCDABC");
+
+        // from the nested level to the top one
+        treeModel.move(parent(), 0, {}, 1);
+
+        QCOMPARE(names(), "AGBCDAGBC");
+        QCOMPARE(signalsSpy.rowsInsertedSpy.count(), 2);
+        QCOMPARE(signalsSpy.rowsInsertedSpy.at(0).at(1), 1);
+        QCOMPARE(signalsSpy.rowsInsertedSpy.at(1).at(1), 6);
+        QCOMPARE(signalsSpy.count(), 4);
+
+        // from the top level to the nested one
+        treeModel.move({}, 0, treeModel.index(2, 0), 0);
+
+        QCOMPARE(names(), "GBCDGBC");
+        QCOMPARE(signalsSpy.rowsRemovedSpy.count(), 2);
+        QCOMPARE(signalsSpy.rowsRemovedSpy.at(0).at(1), 0);
+        QCOMPARE(signalsSpy.rowsRemovedSpy.at(1).at(1), 4);
+        QCOMPARE(signalsSpy.count(), 8);
+
+        // within the top level
+        treeModel.move({}, 0, {}, 3);
+
+        QCOMPARE(names(), "BCGDBCG");
+        QCOMPARE(signalsSpy.rowsMovedSpy.count(), 2);
+
+        treeModel.rename("I", treeModel.index(0, 0));
+
+        QCOMPARE(names(), "ICGDICG");
+        QCOMPARE(signalsSpy.dataChangedSpy.count(), 2);
+    }
+
     void sharedSourceModelResetTest()
     {
         TestModel sourceModel({

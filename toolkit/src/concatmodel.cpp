@@ -323,9 +323,9 @@ int ConcatModel::fromSourceRow(const QAbstractItemModel* model, int row) const
     return countPrefix(sourceIndex) + row;
 }
 
-int ConcatModel::rowCount(const QModelIndex& /*parent*/) const
+int ConcatModel::rowCount(const QModelIndex& parent) const
 {
-    if (!m_initialized)
+    if (!m_initialized || parent.isValid())
         return 0;
 
     return rowCountInternal();
@@ -661,8 +661,9 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
     m_slotsContexts[index] = std::make_unique<QObject>();
     const auto context = m_slotsContexts[index].get();
 
-    connect(model, &QAbstractItemModel::rowsAboutToBeInserted, context,
-            [this, index](const QModelIndex &/*parent*/, int first, int last)
+    // Only top-level rows are exposed, changes of the nested ones are ignored.
+
+    const auto insertionStarted = [this, index](int first, int last)
     {
         if (!m_initialized)
             return;
@@ -670,10 +671,9 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         // Insertion is notified in rowsInserted, until then new rows must not
         // be visible.
         m_hiddenRows[index] = { first, last - first + 1 };
-    });
+    };
 
-    connect(model, &QAbstractItemModel::rowsInserted, context,
-            [this, model, index](const QModelIndex &/*parent*/, int first, int last)
+    const auto insertionFinished = [this, model, index](int first, int last)
     {
         if (!m_initialized) {
             initializeIfNotEmpty();
@@ -697,10 +697,9 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         m_hiddenRows[index] = {};
 
         this->endInsertRows();
-    });
+    };
 
-    connect(model, &QAbstractItemModel::rowsAboutToBeRemoved, context,
-            [this, index](const QModelIndex &/*parent*/, int first, int last)
+    const auto removalStarted = [this, index](int first, int last)
     {
         if (!m_initialized)
             return;
@@ -713,22 +712,60 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         m_hiddenRows[index] = { first, last - first + 1 };
 
         this->endRemoveRows();
-    });
+    };
 
-    connect(model, &QAbstractItemModel::rowsRemoved, context,
-            [this, index]
+    const auto removalFinished = [this, index]
     {
         if (!m_initialized)
             return;
 
         m_hiddenRows[index] = {};
+    };
+
+    connect(model, &QAbstractItemModel::rowsAboutToBeInserted, context,
+            [insertionStarted](const QModelIndex& parent, int first, int last)
+    {
+        if (!parent.isValid())
+            insertionStarted(first, last);
+    });
+
+    connect(model, &QAbstractItemModel::rowsInserted, context,
+            [insertionFinished](const QModelIndex& parent, int first, int last)
+    {
+        if (!parent.isValid())
+            insertionFinished(first, last);
+    });
+
+    connect(model, &QAbstractItemModel::rowsAboutToBeRemoved, context,
+            [removalStarted](const QModelIndex& parent, int first, int last)
+    {
+        if (!parent.isValid())
+            removalStarted(first, last);
+    });
+
+    connect(model, &QAbstractItemModel::rowsRemoved, context,
+            [removalFinished](const QModelIndex& parent)
+    {
+        if (!parent.isValid())
+            removalFinished();
     });
 
     connect(model, &QAbstractItemModel::rowsAboutToBeMoved, context,
-            [this, index](
-                const QModelIndex&, int sourceStart, int sourceEnd,
-                const QModelIndex&, int destinationRow)
+            [this, index, insertionStarted, removalStarted](
+                const QModelIndex& sourceParent, int sourceStart, int sourceEnd,
+                const QModelIndex& destinationParent, int destinationRow)
     {
+        // moves between levels are insertions or removals of top-level rows
+        if (sourceParent.isValid() || destinationParent.isValid()) {
+            if (!destinationParent.isValid())
+                insertionStarted(destinationRow,
+                                 destinationRow + sourceEnd - sourceStart);
+            else if (!sourceParent.isValid())
+                removalStarted(sourceStart, sourceEnd);
+
+            return;
+        }
+
         if (!m_initialized)
             return;
 
@@ -739,8 +776,21 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
             m_layoutChanges[index].inProgress = true;
     });
 
-    connect(model, &QAbstractItemModel::rowsMoved, context, [this, index]
+    connect(model, &QAbstractItemModel::rowsMoved, context,
+            [this, index, insertionFinished, removalFinished](
+                const QModelIndex& sourceParent, int sourceStart, int sourceEnd,
+                const QModelIndex& destinationParent, int destinationRow)
     {
+        if (sourceParent.isValid() || destinationParent.isValid()) {
+            if (!destinationParent.isValid())
+                insertionFinished(destinationRow,
+                                  destinationRow + sourceEnd - sourceStart);
+            else if (!sourceParent.isValid())
+                removalFinished();
+
+            return;
+        }
+
         if (!m_initialized)
             return;
 
@@ -850,7 +900,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
     connect(model, &QAbstractItemModel::dataChanged, context,
             [this, index](auto& topLeft, const auto& bottomRight, auto& roles)
     {
-        if (!m_initialized)
+        if (!m_initialized || topLeft.parent().isValid())
             return;
 
         auto prefix = this->countPrefix(index);
