@@ -41,8 +41,15 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
 private:
+    QHash<int, QByteArray> remap(const QHash<int, QByteArray>& roles) const;
+    void invalidateRoleNames();
+
     mutable bool m_rolesFetched = false;
     QList<RoleRename*> m_mapping;
+
+    // Role names of the source model and the corresponding result of remapping
+    mutable QHash<int, QByteArray> m_sourceRoleNames;
+    mutable QHash<int, QByteArray> m_roleNames;
 };
 
 } // namespace qtmt
