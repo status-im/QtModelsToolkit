@@ -57,6 +57,7 @@ private:
     void initializeIfReady(bool reset);
     void initialize(bool reset);
 
+    void connectInitializationSignals();
     void connectLeftModelSignals();
     void connectRightModelSignals();
     void clearCache();
