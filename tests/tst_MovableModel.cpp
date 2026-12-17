@@ -83,6 +83,80 @@ private slots:
         QCOMPARE(model.rowCount(), 0);
     }
 
+    void desyncOrderWhenDesyncedTest()
+    {
+        QQmlEngine engine;
+
+        ListModelWrapper sourceModel(engine, R"([
+            { "name": "A", "subname": "a1" },
+            { "name": "A", "subname": "a2" },
+            { "name": "B", "subname": "b1" },
+            { "name": "C", "subname": "c1" },
+            { "name": "C", "subname": "c2" },
+            { "name": "C", "subname": "c3" }
+        ])");
+
+        MovableModel model;
+        model.setSourceModel(sourceModel);
+
+        // a2, b1, a1, c1, c2, c3
+        model.move(0, 2);
+
+        QVector<int> expectedOrder = {1, 2, 0, 3, 4, 5};
+        QCOMPARE(model.order(), expectedOrder);
+
+        {
+            ModelSignalsSpy signalsSpy(&model);
+            QSignalSpy syncedChangedSpy(&model, &MovableModel::syncedChanged);
+
+            model.desyncOrder();
+
+            QCOMPARE(signalsSpy.count(), 0);
+            QCOMPARE(syncedChangedSpy.count(), 0);
+            QCOMPARE(model.synced(), false);
+            QCOMPARE(model.rowCount(), 6);
+            QCOMPARE(model.order(), expectedOrder);
+        }
+        {
+            ModelSignalsSpy signalsSpy(&model);
+
+            sourceModel.insert(6, QJsonObject {{ "name", "D" },
+                                               { "subname", "d1" }});
+
+            QCOMPARE(signalsSpy.count(), 2);
+            QCOMPARE(signalsSpy.rowsInsertedSpy.count(), 1);
+            QCOMPARE(signalsSpy.rowsInsertedSpy.at(0).at(1), 6);
+            QCOMPARE(signalsSpy.rowsInsertedSpy.at(0).at(2), 6);
+
+            expectedOrder = {1, 2, 0, 3, 4, 5, 6};
+            QCOMPARE(model.order(), expectedOrder);
+        }
+        {
+            ModelSignalsSpy signalsSpy(&model);
+
+            sourceModel.remove(0);
+
+            QCOMPARE(signalsSpy.count(), 2);
+            QCOMPARE(signalsSpy.rowsRemovedSpy.count(), 1);
+            QCOMPARE(signalsSpy.rowsRemovedSpy.at(0).at(1), 2);
+            QCOMPARE(signalsSpy.rowsRemovedSpy.at(0).at(2), 2);
+
+            expectedOrder = {0, 1, 2, 3, 4, 5};
+            QCOMPARE(model.order(), expectedOrder);
+        }
+
+        ListModelWrapper expected(engine, R"([
+            { "name": "A", "subname": "a2" },
+            { "name": "B", "subname": "b1" },
+            { "name": "C", "subname": "c1" },
+            { "name": "C", "subname": "c2" },
+            { "name": "C", "subname": "c3" },
+            { "name": "D", "subname": "d1" }
+        ])");
+
+        QVERIFY(isSame(&model, expected));
+    }
+
     void moveDownTest()
     {
         QQmlEngine engine;

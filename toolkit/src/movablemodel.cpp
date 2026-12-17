@@ -77,16 +77,17 @@ QHash<int, QByteArray> MovableModel::roleNames() const
     \qmlmethod void MovableModel::desyncOrder()
 
     Explicitly desynchronize order. It means that reorders within source model
-    won't be reflected in the proxy.
+    won't be reflected in the proxy. Has no effect when the order is already
+    desynchronized.
 */
 void MovableModel::desyncOrder()
 {
-    if (m_synced)
-    {
-        m_indexes.clear();
-        m_synced = false;
-        emit syncedChanged();
-    }
+    if (!m_synced)
+        return;
+
+    m_indexes.clear();
+    m_synced = false;
+    emit syncedChanged();
 
     if (m_sourceModel != nullptr)
     {
