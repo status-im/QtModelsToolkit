@@ -239,6 +239,11 @@ void ObjectProxyModel::setDelegate(QQmlComponent* delegate)
 
     m_delegate = delegate;
     m_rowDataComponent.reset(); // engine may differ
+
+    // Objects created by the previous delegate are kept until users of the model
+    // are notified, as they may still refer to them.
+    const auto previousEntries = m_container.takeAll();
+
     emit delegateChanged();
 
     emitAllDataChanged();

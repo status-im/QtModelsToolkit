@@ -117,6 +117,14 @@ public:
         return m_container;
     }
 
+    // Returns all items, leaving default constructed ones in their place.
+    std::vector<T> takeAll() {
+        std::vector<T> items(m_container.size());
+        std::swap(items, m_container);
+
+        return items;
+    }
+
 private:
     void storePersistentIndexes(QAbstractItemModel* model)
     {

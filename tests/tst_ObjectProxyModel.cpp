@@ -986,6 +986,72 @@ private slots:
         QCOMPARE(model.index(0, 0).data(nameRole), QStringLiteral("source"));
         QVERIFY(!model.index(0, 0).data(extraValueRole).isValid());
     }
+
+    void changingDelegateTest() {
+        QQmlEngine engine;
+        QQmlComponent delegate1(&engine);
+        delegate1.setData(R"(
+            import QtQml 2.15
+            QtObject {
+                property string name: model.name + " 1"
+            }
+        )", QUrl());
+
+        QQmlComponent delegate2(&engine);
+        delegate2.setData(R"(
+            import QtQml 2.15
+            QtObject {
+                property string name: model.name + " 2"
+            }
+        )", QUrl());
+
+        ListModelWrapper sourceModel(engine, R"([
+            { "name": "a" }, { "name": "b" }
+        ])");
+
+        ObjectProxyModel model;
+        model.setSourceModel(sourceModel);
+        model.setDelegate(&delegate1);
+        model.setExpectedRoles({ QStringLiteral("name") });
+        model.setExposedRoles({ QStringLiteral("name") });
+
+        const auto role = roleForName(model.roleNames(), "name");
+        QCOMPARE(model.index(0, 0).data(role), QStringLiteral("a 1"));
+        QCOMPARE(model.index(1, 0).data(role), QStringLiteral("b 1"));
+
+        QPointer<QObject> oldObject = model.proxyObject(0);
+        bool oldObjectAvailable = false;
+        QVariant notifiedValue;
+
+        QSignalSpy spy(&model, &ObjectProxyModel::dataChanged);
+        connect(&model, &ObjectProxyModel::dataChanged, this, [&] {
+            oldObjectAvailable = !oldObject.isNull();
+            notifiedValue = model.index(0, 0).data(role);
+        });
+
+        model.setDelegate(&delegate2);
+
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.at(0).at(0), model.index(0, 0));
+        QCOMPARE(spy.at(0).at(1), model.index(1, 0));
+        QCOMPARE(notifiedValue, QStringLiteral("a 2"));
+        QCOMPARE(model.index(1, 0).data(role), QStringLiteral("b 2"));
+
+        // old objects are released after users of the model are notified
+        QVERIFY(oldObjectAvailable);
+        QVERIFY(oldObject.isNull());
+
+        // new objects follow the source and notify about changes
+        spy.clear();
+        sourceModel.setProperty(1, QStringLiteral("name"), QStringLiteral("c"));
+        QCoreApplication::processEvents();
+        QCOMPARE(model.index(1, 0).data(role), QStringLiteral("c 2"));
+        QVERIFY(spy.count() > 0);
+
+        model.setDelegate(nullptr);
+        QCOMPARE(model.proxyObject(0), nullptr);
+        QCOMPARE(model.index(0, 0).data(role), QStringLiteral("a"));
+    }
 };
 
 QTEST_MAIN(TestObjectProxyModel)
