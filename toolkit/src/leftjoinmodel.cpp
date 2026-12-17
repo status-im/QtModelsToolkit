@@ -4,9 +4,11 @@
 #include <QVariant>
 
 #include <algorithm>
+#include <utility>
 
 #include <QHash>
 #include <QMetaType>
+#include <QSet>
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 using qhash_result_t = uint;
@@ -20,7 +22,7 @@ inline QMetaType::Type typeId(const QVariant &v) {
 }
 #endif
 
-// for QCache to work with QVariant as a key.
+// for QHash and QSet to work with QVariant as a key.
 inline qhash_result_t qHash(const QVariant &v, qhash_result_t seed = 0)
 {
     if (!v.isValid())
@@ -45,6 +47,31 @@ inline qhash_result_t qHash(const QVariant &v, qhash_result_t seed = 0)
 
 namespace qtmt {
 
+namespace {
+
+/*
+    Returns key in the form used for hash based lookup or invalid QVariant if such
+    lookup is not possible. Integers are unified because the same values of
+    different types are equal but have different hashes.
+*/
+QVariant toIndexKey(const QVariant& key)
+{
+    switch (typeId(key)) {
+        case QMetaType::QString:
+            return key;
+        case QMetaType::Int:
+        case QMetaType::LongLong:
+            return key.toLongLong();
+        case QMetaType::UInt:
+        case QMetaType::ULongLong:
+            return key.toULongLong();
+        default:
+            return {};
+    }
+}
+
+} // unnamed namespace
+
 /*!
     \qmltype LeftJoinModel
     \inherits QAbstractListModel
@@ -59,7 +86,6 @@ namespace qtmt {
 LeftJoinModel::LeftJoinModel(QObject* parent)
     : QAbstractListModel{parent}
 {
-    m_rightModelCache.setMaxCost(m_cacheSize);
 }
 
 void LeftJoinModel::initializeIfReady(bool reset)
@@ -159,6 +185,8 @@ void LeftJoinModel::initialize(bool reset)
 
     m_leftRoleNames = std::move(leftRoleNames);
     m_rightRoleNames = std::move(rightRoleNames);
+
+    clearRightIndex();
 
     disconnect(m_leftModel, nullptr, this, nullptr);
     disconnect(m_rightModel, nullptr, this, nullptr);
@@ -299,43 +327,99 @@ void LeftJoinModel::connectLeftModelSignals()
 
 void LeftJoinModel::connectRightModelSignals()
 {
+    clearRightIndex();
+
+    const auto beginChange = [this] { m_rightModelChanging = true; };
+    const auto endChange = [this] { clearRightIndex(); };
+
     connect(m_rightModel, &QAbstractItemModel::dataChanged, this,
-            [this](auto& /*topLeft*/, auto& /*bottomRight*/, auto& roles) {
-        QVector<int> rolesTranslated;
+            [this](auto& topLeft, auto& bottomRight, auto& roles) {
+        if (topLeft.parent().isValid())
+            return;
 
-        if (roles.contains(m_rightModelJoinRole)) {
-            rolesTranslated = m_joinedRoles;
-        } else {
-            rolesTranslated = roles;
+        const auto keysChanged = roles.isEmpty()
+                || roles.contains(m_rightModelJoinRole);
 
-            for (auto& role : rolesTranslated)
-                role += m_rightModelRolesOffset;
+        // Previous keys are not known so any row may be affected
+        if (keysChanged || !topLeft.isValid() || !bottomRight.isValid()) {
+            clearRightIndex();
+            emitAllRowsChanged(m_joinedRoles);
+            return;
         }
 
-        clearCache();
+        QVector<int> rolesTranslated;
 
-        if (const auto count = rowCount())
-            emit dataChanged(index(0), index(count - 1), rolesTranslated);
+        for (auto role : roles) {
+            if (m_rightRoleNames.contains(role))
+                rolesTranslated.append(role + m_rightModelRolesOffset);
+        }
+
+        if (rolesTranslated.isEmpty())
+            return;
+
+        emitJoinedRowsChanged(rightKeys(topLeft.row(), bottomRight.row()),
+                              rolesTranslated);
     });
 
-    auto emitJoinedRolesChanged = [this] {
-        clearCache();
+    connect(m_rightModel, &QAbstractItemModel::rowsAboutToBeInserted, this,
+            beginChange);
 
-        if (const auto count = rowCount())
-            emit dataChanged(index(0), index(count - 1), m_joinedRoles);
-    };
-
-    connect(m_rightModel, &QAbstractItemModel::rowsRemoved, this,
-            emitJoinedRolesChanged);
     connect(m_rightModel, &QAbstractItemModel::rowsInserted, this,
-            emitJoinedRolesChanged);
+            [this](const QModelIndex& parent, int first, int last) {
+        m_rightModelChanging = false;
+
+        if (parent.isValid())
+            return;
+
+        const auto keys = rightKeys(first, last);
+
+        // Extend the index when rows are appended in order not to rebuild it
+        // every time when the model is being filled row by row.
+        auto extended = m_rightIndexValid && last == m_rightModel->rowCount() - 1;
+
+        for (int i = 0; extended && i < keys.size(); i++) {
+            const auto key = toIndexKey(keys[i]);
+
+            extended = key.isValid() && key.userType() == m_rightIndexType;
+
+            if (extended && !m_rightIndex.contains(key))
+                m_rightIndex.insert(key, first + i);
+        }
+
+        if (extended)
+            m_matchedRows.clear();
+        else
+            clearRightIndex();
+
+        emitJoinedRowsChanged(keys, m_joinedRoles);
+    });
+
+    connect(m_rightModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
+            [this](const QModelIndex& parent, int first, int last) {
+        if (!parent.isValid())
+            m_removedKeys = rightKeys(first, last);
+
+        m_rightModelChanging = true;
+    });
+
+    connect(m_rightModel, &QAbstractItemModel::rowsRemoved, this, [this] {
+        clearRightIndex();
+        emitJoinedRowsChanged(std::exchange(m_removedKeys, {}), m_joinedRoles);
+    });
+
+    connect(m_rightModel, &QAbstractItemModel::rowsAboutToBeMoved, this, beginChange);
+    connect(m_rightModel, &QAbstractItemModel::rowsMoved, this, endChange);
+    connect(m_rightModel, &QAbstractItemModel::layoutAboutToBeChanged, this, beginChange);
+    connect(m_rightModel, &QAbstractItemModel::layoutChanged, this, endChange);
+
+    connect(m_rightModel, &QAbstractItemModel::modelAboutToBeReset, this, beginChange);
     connect(m_rightModel, &QAbstractItemModel::modelAboutToBeReset, this,
             &LeftJoinModel::beginResetModel);
 
     connect(m_rightModel, &QAbstractItemModel::modelReset, this, [this] () {
         m_initialized = false;
         m_roleNames = {};
-        clearCache();
+        clearRightIndex();
         initializeIfReady(false);
 
         if (!m_initialized) {
@@ -364,23 +448,153 @@ QVariant LeftJoinModel::data(const QModelIndex& index, int role) const
 
     auto joinRoleLeftValue = m_leftModel->data(idx, m_leftModelJoinRole);
 
-    if (auto cachedIndex = m_rightModelCache.object(joinRoleLeftValue)) {
-        if (cachedIndex->isValid()) {
-            return m_rightModel->data(*cachedIndex, role - m_rightModelRolesOffset);
-        }
-    }
+    const auto row = findRightRow(joinRoleLeftValue);
 
-    QModelIndexList match = m_rightModel->match(
-                m_rightModel->index(0, 0), m_rightModelJoinRole,
-                joinRoleLeftValue, 1, Qt::MatchExactly);
-
-    if (match.isEmpty())
+    if (row == -1)
         return {};
 
-    QPersistentModelIndex persistentMatch = match.constFirst();
-    m_rightModelCache.insert(joinRoleLeftValue, new QPersistentModelIndex(persistentMatch));
+    return m_rightModel->data(m_rightModel->index(row, 0),
+                              role - m_rightModelRolesOffset);
+}
 
-    return persistentMatch.data(role - m_rightModelRolesOffset);
+void LeftJoinModel::buildRightIndex() const
+{
+    const auto count = m_rightModel->rowCount();
+
+    m_rightIndex.reserve(count);
+    m_rightIndexValid = true;
+
+    for (int row = 0; row < count; row++) {
+        const auto key = toIndexKey(m_rightModel->data(
+                    m_rightModel->index(row, 0), m_rightModelJoinRole));
+
+        if (row == 0)
+            m_rightIndexType = key.userType();
+
+        if (!key.isValid() || key.userType() != m_rightIndexType) {
+            m_rightIndexType = QMetaType::UnknownType;
+            m_rightIndex.clear();
+            return;
+        }
+
+        // the first matching row is used
+        if (!m_rightIndex.contains(key))
+            m_rightIndex.insert(key, row);
+    }
+}
+
+void LeftJoinModel::clearRightIndex()
+{
+    m_rightIndex.clear();
+    m_matchedRows.clear();
+    m_rightIndexType = QMetaType::UnknownType;
+    m_rightIndexValid = false;
+    m_rightModelChanging = false;
+}
+
+int LeftJoinModel::findRightRow(const QVariant& key) const
+{
+    if (m_rightModelChanging)
+        return matchRightRow(key);
+
+    if (!m_rightIndexValid)
+        buildRightIndex();
+
+    if (m_rightIndexType != QMetaType::UnknownType) {
+        const auto indexKey = toIndexKey(key);
+
+        if (indexKey.userType() == m_rightIndexType)
+            return m_rightIndex.value(indexKey, -1);
+    }
+
+    // Values of different types may be equal (e.g. 1 and "1"), what can't be
+    // determined using hashes.
+    auto it = m_matchedRows.constFind(key);
+
+    if (it == m_matchedRows.constEnd())
+        it = m_matchedRows.insert(key, matchRightRow(key));
+
+    return *it;
+}
+
+int LeftJoinModel::matchRightRow(const QVariant& key) const
+{
+    const auto match = m_rightModel->match(
+                m_rightModel->index(0, 0), m_rightModelJoinRole, key, 1,
+                Qt::MatchExactly);
+
+    return match.isEmpty() ? -1 : match.constFirst().row();
+}
+
+QVariantList LeftJoinModel::rightKeys(int first, int last) const
+{
+    QVariantList keys;
+    keys.reserve(last - first + 1);
+
+    for (int row = first; row <= last; row++)
+        keys.append(m_rightModel->data(m_rightModel->index(row, 0),
+                                       m_rightModelJoinRole));
+    return keys;
+}
+
+void LeftJoinModel::emitAllRowsChanged(const QVector<int>& roles)
+{
+    const auto count = rowCount();
+
+    // empty list of roles would mean that all of them changed
+    if (count == 0 || roles.isEmpty())
+        return;
+
+    emit dataChanged(index(0), index(count - 1), roles);
+}
+
+/*
+    Emits single dataChanged with the range from the first to the last row having
+    one of given keys. If keys can't be reliably compared using hashes, rows are
+    assumed to be affected.
+*/
+void LeftJoinModel::emitJoinedRowsChanged(const QVariantList& keys,
+                                          const QVector<int>& roles)
+{
+    if (keys.isEmpty())
+        return;
+
+    const auto keysType = toIndexKey(keys.constFirst()).userType();
+    QSet<QVariant> indexKeys;
+
+    for (const auto& key : keys) {
+        auto indexKey = toIndexKey(key);
+
+        if (!indexKey.isValid() || indexKey.userType() != keysType) {
+            emitAllRowsChanged(roles);
+            return;
+        }
+
+        indexKeys.insert(std::move(indexKey));
+    }
+
+    const auto isAffected = [&](int row) {
+        const auto key = toIndexKey(m_leftModel->data(
+                    m_leftModel->index(row, 0), m_leftModelJoinRole));
+
+        return key.userType() != keysType || indexKeys.contains(key);
+    };
+
+    const auto count = rowCount();
+    int first = 0;
+
+    while (first < count && !isAffected(first))
+        first++;
+
+    if (first == count || roles.isEmpty())
+        return;
+
+    int last = count - 1;
+
+    while (last > first && !isAffected(last))
+        last--;
+
+    emit dataChanged(index(first), index(last), roles);
 }
 
 void LeftJoinModel::setLeftModel(QAbstractItemModel* model)
@@ -396,7 +610,7 @@ void LeftJoinModel::setLeftModel(QAbstractItemModel* model)
     if (was_initialized) {
         beginResetModel();
         m_rolesFetched = false;
-        clearCache();
+        clearRightIndex();
     }
 
     m_initialized = false;
@@ -447,7 +661,7 @@ void LeftJoinModel::setRightModel(QAbstractItemModel* model)
             connectRightModelSignals();
 
         emit rightModelChanged();
-        clearCache();
+        clearRightIndex();
 
         auto count = rowCount();
 
@@ -462,7 +676,7 @@ void LeftJoinModel::setRightModel(QAbstractItemModel* model)
     if (was_initialized) {
         beginResetModel();
         m_rolesFetched = false;
-        clearCache();
+        clearRightIndex();
     }
 
     m_initialized = false;
@@ -543,6 +757,12 @@ const QStringList &LeftJoinModel::rolesToJoin() const
     return m_rolesToJoin;
 }
 
+/*!
+    \qmlproperty int LeftJoinModel::cacheSize
+
+    This property has no effect. It's kept for compatibility, all rows of the
+    right model are indexed.
+*/
 qsizetype LeftJoinModel::cacheSize() const
 {
     return m_cacheSize;
@@ -554,7 +774,6 @@ void LeftJoinModel::setCacheSize(qsizetype size)
         return;
 
     m_cacheSize = size;
-    m_rightModelCache.setMaxCost(m_cacheSize);
     emit cacheSizeChanged();
 }
 
@@ -571,11 +790,6 @@ QHash<int, QByteArray> LeftJoinModel::roleNames() const
 {
     m_rolesFetched = true;
     return m_roleNames;
-}
-
-void LeftJoinModel::clearCache()
-{
-    m_rightModelCache.clear();
 }
 
 } // namespace qtmt

@@ -1,8 +1,9 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QHash>
 #include <QPointer>
-#include <QCache>
+#include <QVariant>
 
 namespace qtmt {
 
@@ -60,7 +61,16 @@ private:
     void connectInitializationSignals();
     void connectLeftModelSignals();
     void connectRightModelSignals();
-    void clearCache();
+
+    // lookup in the right model
+    void buildRightIndex() const;
+    void clearRightIndex();
+    int findRightRow(const QVariant& key) const;
+    int matchRightRow(const QVariant& key) const;
+    QVariantList rightKeys(int first, int last) const;
+
+    void emitAllRowsChanged(const QVector<int>& roles);
+    void emitJoinedRowsChanged(const QVariantList& keys, const QVector<int>& roles);
 
     int m_rightModelRolesOffset = 0;
     QHash<int, QByteArray> m_leftRoleNames;
@@ -79,9 +89,21 @@ private:
 
     bool m_initialized = false;
 
-    // LRU cache for right model
-    qsizetype m_cacheSize = 1000;
-    mutable QCache<QVariant, QPersistentModelIndex> m_rightModelCache;
+    qsizetype m_cacheSize = 1000; // not used, see cacheSize property
+
+    // Maps key to the first row in the right model with that key. Built on first
+    // use. Used only if all keys are of the same, indexable type.
+    mutable QHash<QVariant, int> m_rightIndex;
+    mutable int m_rightIndexType = QMetaType::UnknownType;
+    mutable bool m_rightIndexValid = false;
+
+    // Results of matching for keys which can't be looked up in the index
+    mutable QHash<QVariant, int> m_matchedRows;
+
+    // Set between rowsAboutToBe... and corresponding signal of the right model,
+    // when rows can't be remembered
+    bool m_rightModelChanging = false;
+    QVariantList m_removedKeys;
 
     // helpers for handling layoutChanged from source
     QList<QPersistentModelIndex> m_layoutChangePersistentIndexes;
