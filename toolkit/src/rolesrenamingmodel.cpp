@@ -129,6 +129,10 @@ QQmlListProperty<RoleRename> RolesRenamingModel::mapping()
             return;
         }
 
+        // e.g. conditional element evaluated to null
+        if (element == nullptr)
+            return;
+
         model->m_mapping.append(element);
         model->invalidateRoleNames();
 
@@ -137,6 +141,14 @@ QQmlListProperty<RoleRename> RolesRenamingModel::mapping()
                 model, &RolesRenamingModel::invalidateRoleNames);
         connect(element, &RoleRename::toChanged,
                 model, &RolesRenamingModel::invalidateRoleNames);
+
+        connect(element, &QObject::destroyed, model, [model, element] {
+            model->m_mapping.removeAll(element);
+
+            // role names already provided to consumers stay unchanged
+            if (!model->m_rolesFetched)
+                model->invalidateRoleNames();
+        });
     };
 
     return list;

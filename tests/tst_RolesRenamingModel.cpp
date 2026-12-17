@@ -188,6 +188,67 @@ private slots:
         QCOMPARE(messages.take(), QStringList{});
     }
 
+    void nullInMappingTest()
+    {
+        TestModel sourceModel({"id", "name", "color"});
+        RolesRenamingModel model;
+
+        QQmlListProperty<RoleRename> mapping = model.mapping();
+
+        RoleRename rename;
+        rename.setFrom("id");
+        rename.setTo("tokenId");
+        mapping.append(&mapping, nullptr);
+        mapping.append(&mapping, &rename);
+
+        model.setSourceModel(&sourceModel);
+
+        QHash<int, QByteArray> expectedRoles = {
+            {0, "tokenId"}, {1, "name"}, {2, "color"}
+        };
+        QCOMPARE(model.roleNames(), expectedRoles);
+    }
+
+    void roleRenameDeletedTest()
+    {
+        TestModel sourceModel1({"id", "name", "color"});
+        TestModel sourceModel2({"name", "id", "color"});
+        RolesRenamingModel model;
+
+        QQmlListProperty<RoleRename> mapping = model.mapping();
+
+        auto rename_1 = std::make_unique<RoleRename>();
+        rename_1->setFrom("id");
+        rename_1->setTo("tokenId");
+        mapping.append(&mapping, rename_1.get());
+
+        auto rename_2 = std::make_unique<RoleRename>();
+        rename_2->setFrom("name");
+        rename_2->setTo("tokenName");
+        mapping.append(&mapping, rename_2.get());
+
+        model.setSourceModel(&sourceModel1);
+
+        // deleted before fetching role names
+        rename_1.reset();
+
+        QHash<int, QByteArray> expectedRoles1 = {
+            {0, "id"}, {1, "tokenName"}, {2, "color"}
+        };
+        QCOMPARE(model.roleNames(), expectedRoles1);
+
+        // deleted after fetching role names
+        rename_2.reset();
+        QCOMPARE(model.roleNames(), expectedRoles1);
+
+        model.setSourceModel(&sourceModel2);
+
+        QHash<int, QByteArray> expectedRoles2 = {
+            {0, "name"}, {1, "id"}, {2, "color"}
+        };
+        QCOMPARE(model.roleNames(), expectedRoles2);
+    }
+
     // Role names are fetched multiple times by consumers, the warning should be
     // printed only once for a given set of source's roles.
     void warningsAreNotRepeatedTest()
