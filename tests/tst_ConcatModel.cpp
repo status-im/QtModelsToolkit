@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QQmlEngine>
 #include <QSignalSpy>
+#include <QSortFilterProxyModel>
 #include <QTest>
 
 #include <memory>
@@ -2070,6 +2071,122 @@ private slots:
             QCOMPARE(model.data(model.index(1, 0), roleForName(roles, "color")), "blue");
             QCOMPARE(model.data(model.index(2, 0), roleForName(roles, "color")), "pink");
         }
+    }
+
+    // Two sources based on the same model are reset at the same time, calls from
+    // both are interleaved.
+    void sharedSourceModelResetTest()
+    {
+        TestModel sourceModel({
+            { "name", { "A1", "B1", "A2" }},
+            { "group", { "a", "b", "a" }}
+        });
+
+        QSortFilterProxyModel proxy1, proxy2;
+        proxy1.setFilterRole(1);
+        proxy1.setFilterFixedString("b");
+        proxy1.setSourceModel(&sourceModel);
+        proxy2.setFilterRole(1);
+        proxy2.setFilterFixedString("a");
+        proxy2.setSourceModel(&sourceModel);
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source1, source2;
+        source1.setModel(&proxy1);
+        source2.setModel(&proxy2);
+
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+
+        model.componentComplete();
+
+        const auto nameRole = roleForName(model.roleNames(), "name");
+        const auto names = [nameRole](const QAbstractItemModel& model) {
+            QStringList names;
+
+            for (auto i = 0; i < model.rowCount(); i++)
+                names << model.index(i, 0).data(nameRole).toString();
+
+            return names;
+        };
+
+        QAbstractItemModelTester tester(&model);
+        QSortFilterProxyModel topProxy;
+        topProxy.setSourceModel(&model);
+
+        QCOMPARE(names(model), QStringList({ "B1", "A1", "A2" }));
+        QCOMPARE(names(topProxy), names(model));
+
+        // content visible to the consumers just before and after removals
+        QList<QStringList> contents;
+        const auto storeContent = [&] { contents << names(model); };
+
+        connect(&model, &QAbstractItemModel::rowsAboutToBeRemoved,
+                this, storeContent);
+        connect(&model, &QAbstractItemModel::rowsRemoved, this, storeContent);
+
+        ModelSignalsSpy signalsSpy(&model);
+
+        sourceModel.reset({
+            { "name", { "A3", "B2", "A4" }},
+            { "group", { "a", "b", "a" }}
+        });
+
+        QCOMPARE(contents, QList<QStringList>({
+            { "B1", "A1", "A2" }, { "A1", "A2" }, { "A1", "A2" }, {}
+        }));
+
+        QCOMPARE(signalsSpy.rowsRemovedSpy.count(), 2);
+        QCOMPARE(signalsSpy.rowsRemovedSpy.at(0).at(1), 0);
+        QCOMPARE(signalsSpy.rowsRemovedSpy.at(0).at(2), 0);
+        QCOMPARE(signalsSpy.rowsRemovedSpy.at(1).at(1), 0);
+        QCOMPARE(signalsSpy.rowsRemovedSpy.at(1).at(2), 1);
+
+        QCOMPARE(signalsSpy.rowsInsertedSpy.count(), 2);
+        QCOMPARE(signalsSpy.rowsInsertedSpy.at(0).at(1), 0);
+        QCOMPARE(signalsSpy.rowsInsertedSpy.at(0).at(2), 0);
+        QCOMPARE(signalsSpy.rowsInsertedSpy.at(1).at(1), 1);
+        QCOMPARE(signalsSpy.rowsInsertedSpy.at(1).at(2), 2);
+
+        QCOMPARE(names(model), QStringList({ "B2", "A3", "A4" }));
+        QCOMPARE(names(topProxy), names(model));
+    }
+
+    // Reset of the first source initializes the concat model in the middle of
+    // the reset of the second one, whose rows are already available.
+    void sharedSourceModelResetWhenNotInitializedTest()
+    {
+        TestModel sourceModel(QList<QString>{ "name" });
+
+        QIdentityProxyModel proxy1, proxy2;
+        proxy1.setSourceModel(&sourceModel);
+        proxy2.setSourceModel(&sourceModel);
+
+        ConcatModel model;
+        QQmlListProperty<SourceModel> sources = model.sources();
+
+        SourceModel source1, source2;
+        source1.setModel(&proxy1);
+        source2.setModel(&proxy2);
+
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+
+        model.componentComplete();
+        QCOMPARE(model.rowCount(), 0);
+
+        QAbstractItemModelTester tester(&model);
+        sourceModel.reset({{ "name", { "A", "B" }}});
+
+        QCOMPARE(model.rowCount(), 4);
+
+        const auto nameRole = roleForName(model.roleNames(), "name");
+        QCOMPARE(model.index(0).data(nameRole), "A");
+        QCOMPARE(model.index(1).data(nameRole), "B");
+        QCOMPARE(model.index(2).data(nameRole), "A");
+        QCOMPARE(model.index(3).data(nameRole), "B");
     }
 
     void sameModelUsedMultipleTimesTest()

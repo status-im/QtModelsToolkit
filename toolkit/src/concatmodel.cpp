@@ -747,8 +747,13 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         if (currentCount == 0)
             return;
 
+        // The whole removal is done here, not split between modelAboutToBeReset
+        // and modelReset. When sources share the same underlying model, they
+        // are reset at the same time and the removals would be interleaved.
         auto prefix = this->countPrefix(index);
         this->beginRemoveRows({}, prefix, prefix + currentCount - 1);
+        m_rowCounts[index] = 0;
+        this->endRemoveRows();
     });
 
     connect(model, &QAbstractItemModel::modelReset, this, [this, model, index]
@@ -765,7 +770,11 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
             } else {
                 auto previousCount = m_rowCounts[index];
 
+                // Rows are already removed in modelAboutToBeReset unless the
+                // model was initialized in the meantime by another source.
                 if (previousCount != 0) {
+                    auto prefix = this->countPrefix(index);
+                    this->beginRemoveRows({}, prefix, prefix + previousCount - 1);
                     m_rowCounts[index] = 0;
                     this->endRemoveRows();
                 }
