@@ -73,6 +73,8 @@ private:
 
     QObject* createRowData(QQmlEngine* engine) const;
 
+    bool isChangeAllowed(const char* property) const;
+    void releaseRowObjects();
     void emitAllDataChanged();
 
     void initRoles();
@@ -97,6 +99,8 @@ private:
     mutable std::unique_ptr<QQmlComponent> m_rowDataComponent;
 
     mutable ModelSyncedContainer<Entry> m_container;
+
+    mutable bool m_creatingRowObject = false;
 };
 
 } // namespace qtmt

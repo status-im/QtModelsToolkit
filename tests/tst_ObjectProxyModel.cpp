@@ -7,6 +7,7 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQmlPropertyMap>
+#include <QRegularExpression>
 #include <QStandardItemModel>
 
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <qtmodelstoolkit/objectproxymodel.h>
 
 #include <qtmodelstoolkit/testing/listmodelwrapper.h>
+#include <qtmodelstoolkit/testing/testmodel.h>
 #include <qtmodelstoolkit/testing/modelsignalsspy.h>
 #include <qtmodelstoolkit/testing/modeltestutils.h>
 
@@ -977,6 +979,242 @@ private slots:
         model.setExposedRoles({});
         QCOMPARE(model.index(0, 0).data(nameRole), QStringLiteral("source"));
         QVERIFY(!model.index(0, 0).data(extraValueRole).isValid());
+    }
+
+    // Handlers in delegate's instances are called synchronously when the source
+    // data are updated and may change the configuration of the model.
+    void reconfiguringOnSourceModelDataChangeTest_data() {
+        QTest::addColumn<QString>("change");
+
+        QTest::newRow("delegate") << "delegate";
+    }
+
+    void reconfiguringOnSourceModelDataChangeTest() {
+        QFETCH(QString, change);
+
+        QQmlEngine engine;
+        const QByteArray source = R"(
+            import QtQml 2.15
+            QtObject {
+                property var first: model.first
+                property var second: model.second
+
+                onFirstChanged: change()
+                onSecondChanged: change()
+
+                function change() {
+                    const property = proxy.objectName
+                    proxy.objectName = ""
+
+                    if (property === "delegate")
+                        proxy.delegate = replacement
+                    else if (property !== "")
+                        proxy[property] = ["first"]
+                }
+            }
+        )";
+
+        QQmlComponent delegate(&engine);
+        QQmlComponent replacement(&engine);
+
+        TestModel sourceModel({
+            { "first", { "a1", "a2", "a3" }},
+            { "second", { "b1", "b2", "b3" }}
+        });
+
+        ObjectProxyModel model;
+        engine.rootContext()->setContextProperty("proxy", &model);
+        engine.rootContext()->setContextProperty("replacement", &replacement);
+        delegate.setData(source, QUrl());
+        replacement.setData(source, QUrl());
+
+        model.setSourceModel(&sourceModel);
+        model.setDelegate(&delegate);
+        model.setExpectedRoles({ "first", "second" });
+        model.setExposedRoles({ "first", "second" });
+
+        QPointer<QObject> oldObject = model.proxyObject(0);
+        QVERIFY(oldObject);
+        QVERIFY(model.proxyObject(1));
+        QVERIFY(model.proxyObject(2));
+
+        // all rows and roles changed at once
+        {
+            QSignalBlocker blocker(&sourceModel);
+
+            for (int row = 0; row < 3; row++) {
+                sourceModel.update(row, 0, QString("c%1").arg(row + 1));
+                sourceModel.update(row, 1, QString("d%1").arg(row + 1));
+            }
+        }
+
+        model.setObjectName(change); // the next handler changes that property
+        emit sourceModel.dataChanged(sourceModel.index(0, 0),
+                                     sourceModel.index(2, 0));
+
+        QCOMPARE(model.objectName(), QString());
+        QTRY_VERIFY(oldObject.isNull());
+
+        for (int row = 0; row < 3; row++) {
+            auto object = model.proxyObject(row);
+
+            QVERIFY(object);
+            QCOMPARE(object->property("first"), QString("c%1").arg(row + 1));
+
+            if (change != "expectedRoles")
+                QCOMPARE(object->property("second"), QString("d%1").arg(row + 1));
+        }
+    }
+
+    // Component.onCompleted is called while the object of a row is being created,
+    // changing the configuration of the model at that point is not supported.
+    void reconfiguringOnRowObjectCreationTest_data() {
+        QTest::addColumn<QString>("change");
+
+        QTest::newRow("delegate") << "delegate";
+    }
+
+    void reconfiguringOnRowObjectCreationTest() {
+        QFETCH(QString, change);
+
+        QQmlEngine engine;
+        QQmlComponent delegate(&engine);
+        QQmlComponent replacement(&engine);
+
+        TestModel sourceModel({
+            { "first", { "a1", "a2" }},
+            { "second", { "b1", "b2" }}
+        });
+
+        const auto property = change.toUtf8();
+        const auto value = change == "delegate"
+                ? QVariant::fromValue(&replacement)
+                : QVariant(QStringList{ "first" });
+
+        ObjectProxyModel model;
+        engine.rootContext()->setContextProperty("proxy", &model);
+        engine.rootContext()->setContextProperty("change", change);
+        engine.rootContext()->setContextProperty("value", value);
+
+        delegate.setData(R"(
+            import QtQml 2.15
+            QtObject {
+                property string first: "old " + model.first
+                property string label: first + model.second
+
+                Component.onCompleted: proxy[change] = value
+            }
+        )", QUrl());
+
+        replacement.setData(R"(
+            import QtQml 2.15
+            QtObject {
+                property string first: "new " + model.first
+            }
+        )", QUrl());
+
+        model.setSourceModel(&sourceModel);
+        model.setDelegate(&delegate);
+        model.setExpectedRoles({ "first", "second" });
+        model.setExposedRoles({ "first", "label" });
+
+        const auto previousValue = model.property(property);
+        const auto roles = model.roleNames();
+        const auto labelRole = roleForName(roles, "label");
+
+        ModelSignalsSpy signalsSpy(&model);
+
+        // reading the role creates the object, the change is ignored
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(
+                                 "^ObjectProxyModel: " + change + " cannot be changed"));
+        QCOMPARE(model.index(0, 0).data(labelRole), "old a1b1");
+
+        QCOMPARE(model.property(property), previousValue);
+        QCOMPARE(model.roleNames(), roles);
+        QCOMPARE(signalsSpy.count(), 0);
+        QCOMPARE(model.index(0, 0).data(labelRole), "old a1b1");
+
+        // the same change is accepted when no object is being created
+        QVERIFY(model.setProperty(property, value));
+        QCOMPARE(model.property(property), value);
+
+        const auto firstRole = roleForName(model.roleNames(), "first");
+        QCOMPARE(model.index(0, 0).data(firstRole),
+                 change == "delegate" ? "new a1" : "old a1");
+    }
+
+    void changingDelegateTest() {
+        QQmlEngine engine;
+        QQmlComponent delegate1(&engine);
+        delegate1.setData(R"(
+            import QtQml 2.15
+            QtObject {
+                property string name: model.name + " 1"
+            }
+        )", QUrl());
+
+        QQmlComponent delegate2(&engine);
+        delegate2.setData(R"(
+            import QtQml 2.15
+            QtObject {
+                property string name: model.name + " 2"
+            }
+        )", QUrl());
+
+        ListModelWrapper sourceModel(engine, R"([
+            { "name": "a" }, { "name": "b" }
+        ])");
+
+        ObjectProxyModel model;
+        model.setSourceModel(sourceModel);
+        model.setDelegate(&delegate1);
+        model.setExpectedRoles({ QStringLiteral("name") });
+        model.setExposedRoles({ QStringLiteral("name") });
+
+        const auto role = roleForName(model.roleNames(), "name");
+        QCOMPARE(model.index(0, 0).data(role), QStringLiteral("a 1"));
+        QCOMPARE(model.index(1, 0).data(role), QStringLiteral("b 1"));
+
+        QPointer<QObject> oldObject = model.proxyObject(0);
+        bool oldObjectAvailable = false;
+        QVariant notifiedValue;
+
+        QSignalSpy spy(&model, &ObjectProxyModel::dataChanged);
+        connect(&model, &ObjectProxyModel::dataChanged, this, [&] {
+            oldObjectAvailable = !oldObject.isNull();
+            notifiedValue = model.index(0, 0).data(role);
+        });
+
+        model.setDelegate(&delegate2);
+
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.at(0).at(0), model.index(0, 0));
+        QCOMPARE(spy.at(0).at(1), model.index(1, 0));
+        QCOMPARE(notifiedValue, QStringLiteral("a 2"));
+        QCOMPARE(model.index(1, 0).data(role), QStringLiteral("b 2"));
+
+        // old objects are released after users of the model are notified
+        QVERIFY(oldObjectAvailable);
+        QTRY_VERIFY(oldObject.isNull());
+
+        // new objects follow the source
+        sourceModel.setProperty(1, QStringLiteral("name"), QStringLiteral("c"));
+        QCoreApplication::processEvents();
+        QCOMPARE(model.index(1, 0).data(role), QStringLiteral("c 2"));
+
+        // new objects notify about changes, changed directly because changes of
+        // the source are notified anyway
+        spy.clear();
+        model.proxyObject(1)->setProperty("name", "d");
+        QCoreApplication::processEvents();
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.at(0).at(0), model.index(1, 0));
+        QCOMPARE(spy.at(0).at(1), model.index(1, 0));
+        QCOMPARE(model.index(1, 0).data(role), QStringLiteral("d"));
+
+        model.setDelegate(nullptr);
+        QCOMPARE(model.proxyObject(0), nullptr);
+        QCOMPARE(model.index(0, 0).data(role), QStringLiteral("a"));
     }
 };
 

@@ -6,6 +6,7 @@
 #include <QQmlProperty>
 #include <QQmlPropertyMap>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 
 #include <algorithm>
 #include <utility>
@@ -236,6 +237,9 @@ QHash<int, QByteArray> ObjectProxyModel::roleNames() const
     This property holds the component created for every row of the source model
     in order to transform the source data in-place, overriding existing roles,
     or/and by exposing new roles.
+
+    The delegate cannot be changed while its instance is being created, e.g. from
+    \c Component.onCompleted. Such change is ignored with a warning.
 */
 QQmlComponent* ObjectProxyModel::delegate() const
 {
@@ -244,11 +248,14 @@ QQmlComponent* ObjectProxyModel::delegate() const
 
 void ObjectProxyModel::setDelegate(QQmlComponent* delegate)
 {
-    if (m_delegate == delegate)
+    if (m_delegate == delegate || !isChangeAllowed("delegate"))
         return;
 
     m_delegate = delegate;
     m_rowDataComponent.reset(); // engine may differ
+
+    releaseRowObjects();
+
     emit delegateChanged();
 
     emitAllDataChanged();
@@ -349,7 +356,13 @@ QObject* ObjectProxyModel::proxyObject(int index) const
     setRowValue(rowData, QByteArrayLiteral("index"), index);
     context->setContextProperty(QStringLiteral("model"), rowData);
 
-    QObject* instance = m_delegate->create(context);
+    QObject* instance = nullptr;
+
+    {
+        const QScopedValueRollback creating(m_creatingRowObject, true);
+        instance = m_delegate->create(context);
+    }
+
     context->setParent(instance);
 
     auto tracker = std::make_unique<RowChangeTracker>(
@@ -463,6 +476,36 @@ void ObjectProxyModel::emitQueuedDataChanged()
     // Single range covering all changed rows instead of a signal per row, to not
     // trigger e.g. sorting in attached proxies multiple times.
     emit this->dataChanged(index(first, 0), index(last, 0), roles);
+}
+
+/*
+    Row objects are created on demand, usually when data are read. Changing the
+    configuration at that point, e.g. from Component.onCompleted, would mean
+    modifying the model in the middle of reading from it.
+*/
+bool ObjectProxyModel::isChangeAllowed(const char* property) const
+{
+    if (!m_creatingRowObject)
+        return true;
+
+    qWarning().nospace() << "ObjectProxyModel: " << property << " cannot be "
+                            "changed while a delegate's instance is being "
+                            "created, the change is ignored. Use Qt.callLater() "
+                            "to change it later.";
+    return false;
+}
+
+/*
+    Releases objects of all rows, new ones are created on demand. The old objects
+    are deleted later because users of the model may refer to them until they are
+    notified, and because the caller may be a signal handler of such object.
+*/
+void ObjectProxyModel::releaseRowObjects()
+{
+    for (auto& entry : m_container.takeAll()) {
+        if (entry.proxy)
+            entry.proxy.release()->deleteLater();
+    }
 }
 
 void ObjectProxyModel::emitAllDataChanged()
