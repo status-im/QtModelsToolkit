@@ -56,9 +56,6 @@ private:
     void onRowsAboutToBeMoved(const QModelIndex& sourceParent, int sourceStart,
                               int sourceEnd, const QModelIndex& destinationParent,
                               int destinationRow);
-    // QVector rather than QList: Qt 5 declares dataChanged()'s roles as
-    // QVector<int>, and in Qt 6 QVector *is* QList, so this one spelling
-    // matches the signal on both - as the other proxies here do.
     void onDataChanged(const QModelIndex& topLeft, const QModelIndex& bottomRight,
                        const QVector<int>& roles);
     void onLayoutAboutToBeChanged(const QList<QPersistentModelIndex>& parents,

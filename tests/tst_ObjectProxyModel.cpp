@@ -138,11 +138,7 @@ private slots:
         // pointer in first call and pointer wrapped into QPointer in the next
         // one leads to problems in UI components in some scenarios even if
         // those QVariant types are automatically convertible.
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-        QCOMPARE(balances2.type(), balances1.type());
-#else
         QCOMPARE(balances2.typeId(), balances1.typeId());
-#endif
 
         // Check if the same instance is returned.
         QCOMPARE(balances2.value<QObject*>(), balances1.value<QObject*>());
@@ -392,12 +388,8 @@ private slots:
         QCOMPARE(signalsSpy.rowsRemovedSpy.count(), 1);
 
         QEventLoop().processEvents();
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-        QCOMPARE(signalsSpy.count(), 2);
-#else
         QCOMPARE(signalsSpy.count(), 3);
         QCOMPARE(signalsSpy.headerDataChangedSpy.count(), 1);
-#endif
     }
 
     void modelResetWhenRoleChangedTest() {
