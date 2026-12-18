@@ -758,6 +758,11 @@ void LeftJoinModel::setRolesToJoin(const QStringList& roles)
     if (m_rolesToJoin == roles)
         return;
 
+    if (m_initialized) {
+        qWarning("Changing roles to join after initialization is not supported!");
+        return;
+    }
+
     m_rolesToJoin = roles;
     emit rolesToJoinChanged();
 }
@@ -767,6 +772,7 @@ void LeftJoinModel::setRolesToJoin(const QStringList& roles)
 
     This property holds the names of the roles intended to be joined from the
     right model. Those names must be different than role names of the left model.
+    It can't be changed once the model is initialized.
 */
 const QStringList &LeftJoinModel::rolesToJoin() const
 {

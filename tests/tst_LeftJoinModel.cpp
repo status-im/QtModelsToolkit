@@ -2027,6 +2027,46 @@ private slots:
         QCOMPARE(model.joinRole(), "communityId");
     }
 
+    void rolesToJoinChangedAfterInitializationTest()
+    {
+        TestModel leftModel({
+           { "title", { "Token 1", "Token 2" }},
+           { "communityId", { "community_1", "community_2" }}
+        });
+
+        TestModel rightModel({
+           { "name", { "Community 1", "Community 2" }},
+           { "communityId", { "community_1", "community_2" }},
+           { "other", { "other_1", "other_2" }}
+        });
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+        QSignalSpy rolesToJoinSpy(&model, &LeftJoinModel::rolesToJoinChanged);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setRolesToJoin({ "name" });
+        model.setJoinRole("communityId");
+
+        QHash<int, QByteArray> roles{{0, "title" }, {1, "communityId"}, {2, "name"}};
+        QCOMPARE(model.roleNames(), roles);
+        QCOMPARE(rolesToJoinSpy.count(), 1);
+
+        // the same value, e.g. a re-evaluated binding
+        QTest::failOnWarning(QRegularExpression(".*"));
+        model.setRolesToJoin({ "name" });
+        QCOMPARE(rolesToJoinSpy.count(), 1);
+
+        QTest::ignoreMessage(QtWarningMsg,
+            "Changing roles to join after initialization is not supported!");
+        model.setRolesToJoin({ "name", "other" });
+
+        QCOMPARE(rolesToJoinSpy.count(), 1);
+        QCOMPARE(model.rolesToJoin(), QStringList{ "name" });
+        QCOMPARE(model.roleNames(), roles);
+    }
+
     void benchmarkDataAccess()
     {
         const int rowCount = 10000;
