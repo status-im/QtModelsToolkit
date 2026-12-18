@@ -1,11 +1,13 @@
 set(CMAKE_AUTORCC ON)
 
-find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Quick)
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Quick)
+find_package(Qt6 REQUIRED COMPONENTS Quick)
 
 add_executable(demo-app main.cpp qml.qrc)
 
 include(FetchContent)
+
+# the pinned SortFilterProxyModel looks for Qt 5 unless told otherwise
+set(QT_VERSION_MAJOR 6)
 
 FetchContent_Declare(
   SortFilterProxyModel
@@ -17,4 +19,4 @@ FetchContent_MakeAvailable(SortFilterProxyModel)
 target_compile_options(SortFilterProxyModel PRIVATE -w)
 
 target_link_libraries(demo-app
-  PRIVATE ${PROJECT_NAME} Qt${QT_VERSION_MAJOR}::Quick SortFilterProxyModel)
+  PRIVATE ${PROJECT_NAME} Qt6::Quick SortFilterProxyModel)

@@ -8,20 +8,12 @@
 #include <QHash>
 #include <QMetaType>
 
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-using qhash_result_t = uint;
-inline QMetaType::Type typeId(const QVariant &v) {
-    return static_cast<QMetaType::Type>(v.type());
-}
-#else
-using qhash_result_t = size_t;
 inline QMetaType::Type typeId(const QVariant &v) {
     return static_cast<QMetaType::Type>(v.typeId());
 }
-#endif
 
 // for QCache to work with QVariant as a key.
-inline qhash_result_t qHash(const QVariant &v, qhash_result_t seed = 0)
+inline size_t qHash(const QVariant &v, size_t seed = 0)
 {
     if (!v.isValid())
         return seed;

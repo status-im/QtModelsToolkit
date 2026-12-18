@@ -72,11 +72,7 @@ void ListModelWrapper::set(int index, const QJsonObject& dict)
 void ListModelWrapper::setProperty(int index, const QString& property,
                                    const QVariant& value)
 {
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    QString valueStr = value.type() == QVariant::String
-#else
     QString valueStr = value.typeId() == QMetaType::QString
-#endif
             ? QString("'%1'").arg(value.toString())
             : value.toString();
 

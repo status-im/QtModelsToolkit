@@ -11,8 +11,7 @@ if(NOT MSVC)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Werror")
 endif()
 
-find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core)
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core)
+find_package(Qt6 REQUIRED COMPONENTS Core)
 
 option(QTMODELSTOOLKIT_BUILD_TOOLKIT "Build toolkit library" ON)
 option(QTMODELSTOOLKIT_BUILD_DEMO_APP "Build demo application" OFF)

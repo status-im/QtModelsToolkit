@@ -49,8 +49,7 @@ private:
     void connectSourceModel(QAbstractItemModel* model);
 
     // beginFilterChange() from Qt 6.9, endFilterChange() from Qt 6.10
-    // (invalidateRowsFilter() before, deprecated in Qt 6.13),
-    // invalidateFilter() on Qt 5
+    // (invalidateRowsFilter() before, deprecated in Qt 6.13)
     void beginKeysFilterChange();
     void endKeysFilterChange();
     void invalidateKeyRole();
