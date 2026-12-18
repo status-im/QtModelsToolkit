@@ -8,7 +8,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        qt-version: [5.15.2, 6.8.3]
+        qt-version: [6.8.3, 6.12.1]
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
@@ -17,20 +17,11 @@ jobs:
       uses: jurplel/install-qt-action@v4
       with:
         version: '${{ matrix.qt-version }}'
-
-    - name: Patch Qt 5.15 headers for MSVC 17.12+ (stdext iterators removed)
-      # stdext::(un)checked_array_iterator was removed from the MSVC STL in
-      # VS 17.12; Qt 5.15.2 headers still use it (QTBUG-118993, fixed only in
-      # Qt >= 5.15.17 which aqtinstall does not offer). Fall back to the
-      # portable raw-pointer path Qt uses on every other compiler.
-      if: startsWith(matrix.qt-version, '5.15')
-      shell: powershell
-      run: |
-        $f = "$env:QT_ROOT_DIR\include\QtCore\qcompilerdetection.h"
-        (Get-Content $f) `
-          -replace [regex]::Escape('stdext::make_unchecked_array_iterator(x)'), '(x)' `
-          -replace [regex]::Escape('stdext::make_checked_array_iterator(x, size_t(N))'), '(x)' |
-          Set-Content $f
+        # From Qt 6.11 on, the Windows packages are split into one repository
+        # folder per toolchain, which the latest aqtinstall release (3.3.0)
+        # can't find. Use an aqtinstall commit that supports it until a
+        # release does.
+        aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
 
     - name: Set up build tools
       # On windows-latest, Visual Studio and CMake are pre-installed, so usually nothing is needed.
