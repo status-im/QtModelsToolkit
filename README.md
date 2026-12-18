@@ -84,7 +84,8 @@ Online documentation can be found here: https://status-im.github.io/QtModelsTool
 
 ### Requirements
 
-- Qt 5.15 or Qt 6 (Core and QML modules)
+- Qt 6 (Core and QML modules), tested with Qt 6.8 and 6.12. The last version
+  supporting Qt 5.15 is tagged `qt5-last`.
 - C++17 or newer
 - CMake 3.24+
 
