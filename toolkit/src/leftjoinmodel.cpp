@@ -727,7 +727,7 @@ QAbstractItemModel* LeftJoinModel::rightModel() const
 
 void LeftJoinModel::setJoinRole(const QString& joinRole)
 {
-    if (m_joinRole.isEmpty() && joinRole.isEmpty())
+    if (m_joinRole == joinRole)
         return;
 
     if (!m_joinRole.isEmpty()) {

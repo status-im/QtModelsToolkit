@@ -1,6 +1,7 @@
 #include <QAbstractItemModelTester>
 #include <QDateTime>
 #include <QPoint>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTest>
 #include <QUrl>
@@ -1970,6 +1971,60 @@ private slots:
         });
 
         QCOMPARE(model.data(model.index(1, 0), 2), QString("C2"));
+    }
+
+    void joinRoleSetToSameValueTest()
+    {
+        TestModel leftModel({
+           { "title", { "Token 1", "Token 2" }},
+           { "communityId", { "community_1", "community_2" }}
+        });
+
+        TestModel rightModel({
+           { "name", { "Community 1", "Community 2" }},
+           { "communityId", { "community_1", "community_2" }}
+        });
+
+        LeftJoinModel model;
+        QSignalSpy joinRoleSpy(&model, &LeftJoinModel::joinRoleChanged);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        QCOMPARE(joinRoleSpy.count(), 1);
+
+        // e.g. a binding re-evaluated to the same value
+        QTest::failOnWarning(QRegularExpression(".*"));
+        model.setJoinRole("communityId");
+
+        QCOMPARE(joinRoleSpy.count(), 1);
+        QCOMPARE(model.joinRole(), "communityId");
+        QCOMPARE(model.rowCount(), 2);
+    }
+
+    void joinRoleChangeTest()
+    {
+        TestModel leftModel({
+           { "title", { "Token 1", "Token 2" }},
+           { "communityId", { "community_1", "community_2" }}
+        });
+
+        TestModel rightModel({
+           { "title", { "Community 1", "Community 2" }},
+           { "communityId", { "community_1", "community_2" }}
+        });
+
+        LeftJoinModel model;
+        QSignalSpy joinRoleSpy(&model, &LeftJoinModel::joinRoleChanged);
+
+        model.setJoinRole("communityId");
+
+        QTest::ignoreMessage(QtWarningMsg, "Changing join role is not supported!");
+        model.setJoinRole("title");
+
+        QCOMPARE(joinRoleSpy.count(), 1);
+        QCOMPARE(model.joinRole(), "communityId");
     }
 
     void benchmarkDataAccess()
