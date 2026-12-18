@@ -3,6 +3,7 @@
 #include <iterator>
 
 #include <QDebug>
+#include <QPointer>
 
 /*!
     \qmltype GroupingModel
@@ -15,6 +16,10 @@
     \l groupingRoleName into submodel and exposed under role name
     \l submodelRoleName. Only the first row from the group remains in the
     top-level model (with additional role holding the grouped submodel).
+
+    When the source model is destroyed, the proxy is reset asynchronously,
+    after returning to the event loop. Until then the rows are exposed as
+    empty ones.
 */
 
 namespace {
@@ -45,7 +50,7 @@ public:
 
     QVariant data(const QModelIndex& index, int role) const override
     {
-        if (!index.isValid())
+        if (!index.isValid() || m_sourceModel == nullptr)
             return {};
 
         auto sourceIndex = m_entries[index.row() + m_from].sourceIndex;
@@ -56,6 +61,9 @@ public:
 
     QHash<int, QByteArray> roleNames() const override
     {
+        if (m_sourceModel == nullptr)
+            return {};
+
         return m_sourceModel->roleNames();
     }
 
@@ -81,7 +89,7 @@ public:
     }
 
 private:
-    QAbstractItemModel* m_sourceModel = nullptr;
+    QPointer<QAbstractItemModel> m_sourceModel;
     const std::vector<GroupingModel::Entry>& m_entries;
     int m_from = 0;
     int m_to = 0;
@@ -199,6 +207,10 @@ QVariant GroupingModel::data(const QModelIndex& index, int role) const
 
     if (role == m_submodelRole)
         return QVariant::fromValue(m_submodels[index.row()].get());
+
+    // source model destroyed, reset pending
+    if (sourceModel() == nullptr)
+        return {};
 
     auto row = index.row();
 
@@ -710,6 +722,17 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
     connect(model, &QAbstractItemModel::layoutChanged, this, [this] {
         this->endResetModel();
     });
+
+    // Other objects using that model (e.g. proxies) may not know yet that it's
+    // destroyed, notifying immediately may lead to accessing it via them.
+    connect(model, &QObject::destroyed, this, [this] {
+        // replaced in the meantime
+        if (sourceModel() != nullptr)
+            return;
+
+        beginResetModel();
+        endResetModel();
+    }, Qt::QueuedConnection);
 }
 
 } // namespace qtmt

@@ -15,6 +15,7 @@
 #include <qtmodelstoolkit/testing/listmodelwrapper.h>
 #include <qtmodelstoolkit/testing/modelsignalsspy.h>
 #include <qtmodelstoolkit/testing/modeltestutils.h>
+#include <qtmodelstoolkit/testing/testmodel.h>
 
 using namespace qtmt;
 
@@ -2430,6 +2431,79 @@ private slots:
         QVERIFY(submodel3.isNull());
 
         QCOMPARE(model.rowCount(), 0);
+    }
+
+    void sourceModelDestroyedTest() {
+        auto sourceModel = std::make_unique<TestModel>(
+            QList<QPair<QString, QVariantList>> {
+                { "name", { "A", "A", "B" }},
+                { "subname", { "a1", "a2", "b1" }}
+            });
+
+        GroupingModel model;
+        model.setGroupingRoleName("name");
+        model.setSourceModel(sourceModel.get());
+
+        QCOMPARE(model.rowCount(), 2);
+
+        auto roles = model.roleNames();
+        auto nameRole = roleForName(roles, "name");
+        auto submodelRole = roleForName(roles, "submodel");
+
+        QPointer<QAbstractItemModel> submodel = model.data(
+                    model.index(0, 0), submodelRole).value<QAbstractItemModel*>();
+        QVERIFY(!submodel.isNull());
+
+        ModelSignalsSpy signalsSpy(&model);
+
+        sourceModel.reset();
+
+        QCOMPARE(model.sourceModel(), nullptr);
+
+        // other users of the source model may be not notified yet, so the
+        // model is reset asynchronously, until then rows are empty
+        QCOMPARE(signalsSpy.count(), 0);
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.data(model.index(0, 0), nameRole), QVariant{});
+        QCOMPARE(model.data(model.index(1, 0), nameRole), QVariant{});
+        QCOMPARE(submodel->roleNames(), (QHash<int, QByteArray>{}));
+        QCOMPARE(submodel->data(submodel->index(0, 0), nameRole), QVariant{});
+
+        QCoreApplication::processEvents();
+
+        QCOMPARE(signalsSpy.count(), 2);
+        QCOMPARE(signalsSpy.modelAboutToBeResetSpy.count(), 1);
+        QCOMPARE(signalsSpy.modelResetSpy.count(), 1);
+
+        QCOMPARE(model.rowCount(), 0);
+        QVERIFY(submodel.isNull());
+    }
+
+    void sourceModelDestroyedAndReplacedTest() {
+        auto sourceModel = std::make_unique<TestModel>(
+            QList<QPair<QString, QVariantList>> {
+                { "name", { "A", "A", "B" }}
+            });
+
+        TestModel sourceModel2(QList<QPair<QString, QVariantList>> {
+            { "name", { "C", "D", "D" }}
+        });
+
+        GroupingModel model;
+        model.setGroupingRoleName("name");
+        model.setSourceModel(sourceModel.get());
+
+        sourceModel.reset();
+        model.setSourceModel(&sourceModel2);
+
+        ModelSignalsSpy signalsSpy(&model);
+
+        QCoreApplication::processEvents();
+
+        // no reset when already replaced
+        QCOMPARE(signalsSpy.count(), 0);
+        QCOMPARE(model.sourceModel(), &sourceModel2);
+        QCOMPARE(model.rowCount(), 2);
     }
 
     void submodelResetTest() {
