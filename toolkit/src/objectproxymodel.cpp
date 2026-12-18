@@ -387,6 +387,13 @@ QObject* ObjectProxyModel::proxyObject(int index) const
         instance = m_delegate->create(context);
     }
 
+    // The context and the row data are owned by the instance, without it
+    // nothing else would release them.
+    if (instance == nullptr) {
+        delete context;
+        return nullptr;
+    }
+
     context->setParent(instance);
 
     auto tracker = std::make_unique<RowChangeTracker>(
@@ -395,13 +402,11 @@ QObject* ObjectProxyModel::proxyObject(int index) const
     static const auto onChangedSlot = RowChangeTracker::staticMetaObject.method(
                 RowChangeTracker::staticMetaObject.indexOfSlot("onChanged()"));
 
-    if (instance != nullptr) {
-        for (const auto& exposedProperty : m_exposedProperties) {
-            const auto property = findProperty(instance, exposedProperty);
+    for (const auto& exposedProperty : m_exposedProperties) {
+        const auto property = findProperty(instance, exposedProperty);
 
-            if (property.hasNotifySignal())
-                connect(instance, property.notifySignal(), tracker.get(), onChangedSlot);
-        }
+        if (property.hasNotifySignal())
+            connect(instance, property.notifySignal(), tracker.get(), onChangedSlot);
     }
 
     entry.proxy.reset(instance);

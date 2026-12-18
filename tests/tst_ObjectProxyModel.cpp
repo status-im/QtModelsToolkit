@@ -19,8 +19,26 @@
 #include <qtmodelstoolkit/testing/testmodel.h>
 #include <qtmodelstoolkit/testing/modelsignalsspy.h>
 #include <qtmodelstoolkit/testing/modeltestutils.h>
+#include <qtmodelstoolkit/testing/testmodel.h>
 
 using namespace qtmt;
+
+namespace {
+
+// Counts its living instances, to detect objects holding it being leaked.
+struct InstanceCounter {
+    static inline int instances = 0;
+
+    InstanceCounter() { instances++; }
+    InstanceCounter(const InstanceCounter&) { instances++; }
+    ~InstanceCounter() { instances--; }
+
+    bool operator==(const InstanceCounter&) const { return true; }
+};
+
+} // unnamed namespace
+
+Q_DECLARE_METATYPE(InstanceCounter)
 
 // Type with meta-object differing between instances.
 class VaryingObject : public QQmlPropertyMap
@@ -1419,6 +1437,47 @@ private slots:
 
         QCOMPARE(spy.count(), 1);
         QCOMPARE(model.index(0, 0).data(role), QStringLiteral("changed"));
+    }
+
+    void failedDelegateCreationTest() {
+        QQmlEngine engine;
+        QQmlComponent delegate(&engine);
+
+        // error, component is not ready
+        delegate.setData(QByteArrayLiteral(R"(
+            import QtQml 2.15
+
+            QtObject {
+                undefinedProperty: 1
+            }
+        )"), QUrl());
+
+        TestModel sourceModel({
+           { "value", { QVariant::fromValue(InstanceCounter{}) }}
+        });
+
+        const auto instances = InstanceCounter::instances;
+
+        ObjectProxyModel model;
+        model.setSourceModel(&sourceModel);
+        model.setExpectedRoles({ QStringLiteral("value") });
+        model.setDelegate(&delegate);
+
+        const QRegularExpression anyMessage(QStringLiteral(".*"));
+
+        for (int i = 0; i < 10; i++) {
+            QTest::ignoreMessage(QtWarningMsg, anyMessage);
+            QCOMPARE(model.proxyObject(0), nullptr);
+        }
+
+        // Values held by objects exposed as "model" are released by the garbage
+        // collector, which may need multiple runs and the event loop (Qt 6.8).
+        const auto liveInstances = [&engine] {
+            engine.collectGarbage();
+            return InstanceCounter::instances;
+        };
+
+        QTRY_COMPARE(liveInstances(), instances);
     }
 };
 
