@@ -151,7 +151,7 @@ void LeftJoinModel::initialize(bool reset)
 
         auto rolesToJoin = m_rolesToJoin;
 
-        if (rolesToJoin.indexOf(m_joinRole) == -1)
+        if (!rolesToJoin.contains(m_joinRole))
             rolesToJoin << m_joinRole;
 
         for (auto& roleName : std::as_const(rolesToJoin)) {
@@ -223,7 +223,6 @@ void LeftJoinModel::initialize(bool reset)
     m_rightModelJoinRole = rightRoleNames.key(m_joinRole.toUtf8());
     m_rightModelRolesOffset = rightRolesOffset;
 
-    m_leftRoleNames = std::move(leftRoleNames);
     m_rightRoleNames = std::move(rightRoleNames);
 
     clearRightIndex();
@@ -320,28 +319,22 @@ void LeftJoinModel::connectLeftModelSignals()
         emit layoutAboutToBeChanged();
 
         const auto persistentIndexes = persistentIndexList();
+        m_layoutChangeIndexes.reserve(persistentIndexes.size());
 
-        for (const QModelIndex& persistentIndex: persistentIndexes) {
-            m_proxyIndexes << persistentIndex;
-            Q_ASSERT(persistentIndex.isValid());
-            const auto srcIndex = m_leftModel->index(
-                        persistentIndex.row(),
-                        persistentIndex.column());
+        for (const QModelIndex& proxyIndex : persistentIndexes) {
+            Q_ASSERT(proxyIndex.isValid());
+            const auto sourceIndex = m_leftModel->index(proxyIndex.row(), 0);
 
-            Q_ASSERT(srcIndex.isValid());
-            m_layoutChangePersistentIndexes << srcIndex;
+            Q_ASSERT(sourceIndex.isValid());
+            m_layoutChangeIndexes.append({ proxyIndex, sourceIndex });
         }
     });
 
     connect(m_leftModel, &QAbstractItemModel::layoutChanged, this, [this]() {
-        for (int i = 0; i < m_proxyIndexes.size(); ++i) {
-            auto p = m_layoutChangePersistentIndexes.at(i);
-            changePersistentIndex(m_proxyIndexes.at(i), index(
-                                      p.row(), p.column(), p.parent()));
-        }
+        for (const auto& [proxyIndex, sourceIndex] : std::as_const(m_layoutChangeIndexes))
+            changePersistentIndex(proxyIndex, index(sourceIndex.row()));
 
-        m_layoutChangePersistentIndexes.clear();
-        m_proxyIndexes.clear();
+        m_layoutChangeIndexes.clear();
 
         emit layoutChanged();
     });
@@ -349,26 +342,12 @@ void LeftJoinModel::connectLeftModelSignals()
     connect(m_leftModel, &QAbstractItemModel::modelAboutToBeReset, this,
             &LeftJoinModel::beginResetModel);
 
-    connect(m_leftModel, &QAbstractItemModel::modelReset, this, [this] () {
-        m_initialized = false;
-        m_roleNames = {};
-        initializeIfReady(false);
-
-        if (!m_initialized) {
-            connectInitializationSignals();
-
-            // the model is already in use, late initialization must be notified
-            m_rolesFetched = true;
-        }
-
-        this->endResetModel();
-    });
+    connect(m_leftModel, &QAbstractItemModel::modelReset, this,
+            &LeftJoinModel::onSourceModelReset);
 }
 
 void LeftJoinModel::connectRightModelSignals()
 {
-    clearRightIndex();
-
     const auto beginChange = [this] { m_rightModelChanging = true; };
 
     connect(m_rightModel, &QAbstractItemModel::dataChanged, this,
@@ -446,21 +425,25 @@ void LeftJoinModel::connectRightModelSignals()
     connect(m_rightModel, &QAbstractItemModel::modelAboutToBeReset, this,
             &LeftJoinModel::beginResetModel);
 
-    connect(m_rightModel, &QAbstractItemModel::modelReset, this, [this] () {
-        m_initialized = false;
-        m_roleNames = {};
-        clearRightIndex();
-        initializeIfReady(false);
+    connect(m_rightModel, &QAbstractItemModel::modelReset, this,
+            &LeftJoinModel::onSourceModelReset);
+}
 
-        if (!m_initialized) {
-            connectInitializationSignals();
+void LeftJoinModel::onSourceModelReset()
+{
+    m_initialized = false;
+    m_roleNames = {};
+    clearRightIndex();
+    initializeIfReady(false);
 
-            // the model is already in use, late initialization must be notified
-            m_rolesFetched = true;
-        }
+    if (!m_initialized) {
+        connectInitializationSignals();
 
-        this->endResetModel();
-    });
+        // the model is already in use, late initialization must be notified
+        m_rolesFetched = true;
+    }
+
+    endResetModel();
 }
 
 QVariant LeftJoinModel::data(const QModelIndex& index, int role) const
@@ -621,25 +604,36 @@ void LeftJoinModel::setLeftModel(QAbstractItemModel* model)
     if (m_leftModel)
         disconnect(m_leftModel, nullptr, this, nullptr);
 
-    bool was_initialized = m_initialized;
+    replaceSourceModel(m_leftModel, model, &LeftJoinModel::leftModelChanged);
+}
 
-    if (was_initialized) {
+/*
+    Replaces left or right model with the one given, resetting the proxy if it
+    was initialized. Initializes it again if possible.
+*/
+void LeftJoinModel::replaceSourceModel(QPointer<QAbstractItemModel>& target,
+                                       QAbstractItemModel* model,
+                                       void (LeftJoinModel::*changedSignal)())
+{
+    const bool wasInitialized = m_initialized;
+
+    if (wasInitialized) {
         beginResetModel();
         m_rolesFetched = false;
         clearRightIndex();
     }
 
     m_initialized = false;
-    m_leftModel = model;
+    target = model;
     m_roleNames = {};
 
     connectInitializationSignals();
 
-    emit leftModelChanged();
+    emit (this->*changedSignal)();
 
-    initializeIfReady(!was_initialized && m_rolesFetched);
+    initializeIfReady(!wasInitialized && m_rolesFetched);
 
-    if (was_initialized) {
+    if (wasInitialized) {
         // the model is already in use, late initialization must be notified
         if (!m_initialized)
             m_rolesFetched = true;
@@ -672,46 +666,17 @@ void LeftJoinModel::setRightModel(QAbstractItemModel* model)
             (model == nullptr || model->roleNames() == m_rightRoleNames)) {
 
         m_rightModel = model;
+        clearRightIndex();
 
         if (m_rightModel)
             connectRightModelSignals();
 
         emit rightModelChanged();
-        clearRightIndex();
-
-        auto count = rowCount();
-
-        if (count > 0)
-            emit dataChanged(index(0), index(count - 1), m_joinedRoles);
-
+        emitAllRowsChanged(m_joinedRoles);
         return;
     }
 
-    bool was_initialized = m_initialized;
-
-    if (was_initialized) {
-        beginResetModel();
-        m_rolesFetched = false;
-        clearRightIndex();
-    }
-
-    m_initialized = false;
-    m_rightModel = model;
-    m_roleNames = {};
-
-    connectInitializationSignals();
-
-    emit rightModelChanged();
-
-    initializeIfReady(!was_initialized && m_rolesFetched);
-
-    if (was_initialized) {
-        // the model is already in use, late initialization must be notified
-        if (!m_initialized)
-            m_rolesFetched = true;
-
-        endResetModel();
-    }
+    replaceSourceModel(m_rightModel, model, &LeftJoinModel::rightModelChanged);
 }
 
 /*!

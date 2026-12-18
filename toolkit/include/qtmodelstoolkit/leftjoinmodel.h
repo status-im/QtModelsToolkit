@@ -5,6 +5,8 @@
 #include <QPointer>
 #include <QVariant>
 
+#include <utility>
+
 namespace qtmt {
 
 class LeftJoinModel : public QAbstractListModel
@@ -52,10 +54,15 @@ private:
     void initializeIfReady(bool reset);
     void initialize(bool reset);
 
+    void replaceSourceModel(QPointer<QAbstractItemModel>& target,
+                            QAbstractItemModel* model,
+                            void (LeftJoinModel::*changedSignal)());
+
     void connectInitializationSignals();
     void connectLeftModelSignals();
     void connectRightModelSignals();
     void onRightModelReordered();
+    void onSourceModelReset();
 
     // Value of the join role. Numbers are equal regardless of their type, other
     // values only to values of the same type.
@@ -84,7 +91,6 @@ private:
     void emitJoinedRowsChanged(const QVariantList& keys, const QVector<int>& roles);
 
     int m_rightModelRolesOffset = 0;
-    QHash<int, QByteArray> m_leftRoleNames;
     QHash<int, QByteArray> m_rightRoleNames;
     QHash<int, QByteArray> m_roleNames;
     mutable bool m_rolesFetched = false;
@@ -114,9 +120,9 @@ private:
     bool m_rightModelChanging = false;
     QVariantList m_removedKeys;
 
-    // helpers for handling layoutChanged from source
-    QList<QPersistentModelIndex> m_layoutChangePersistentIndexes;
-    QModelIndexList m_proxyIndexes;
+    // proxy's persistent indexes and corresponding left model's rows, kept
+    // between layoutAboutToBeChanged and layoutChanged of the left model
+    QList<std::pair<QModelIndex, QPersistentModelIndex>> m_layoutChangeIndexes;
 };
 
 } // namespace qtmt
