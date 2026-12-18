@@ -20,7 +20,9 @@ Aggregator::Aggregator(QObject* parent)
 /*!
     \qmlproperty any Aggregator::model
 
-    The source model used for aggregation.
+    The source model used for aggregation. When the model is destroyed, the
+    property is set to null and the value is recalculated asynchronously,
+    after returning to the event loop.
 */
 QAbstractItemModel* Aggregator::model() const
 {
@@ -65,6 +67,16 @@ void Aggregator:: connectToModel()
 {
     if(m_model == nullptr)
         return;
+
+    // Other objects using that model (e.g. proxies) may not know yet that it's
+    // destroyed, notifying immediately may lead to accessing it via them.
+    connect(m_model, &QObject::destroyed, this, [this] {
+        // replaced in the meantime
+        if (m_model)
+            return;
+
+        emit modelChanged();
+    }, Qt::QueuedConnection);
 
     connect(m_model, &QAbstractItemModel::rowsInserted, this, &Aggregator::recalculate);
     connect(m_model, &QAbstractItemModel::rowsRemoved, this, &Aggregator::recalculate);

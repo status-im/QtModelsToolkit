@@ -1,6 +1,8 @@
 #include <QTest>
 #include <QSignalSpy>
 
+#include <memory>
+
 #include <qtmodelstoolkit/sumaggregator.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
 
@@ -40,6 +42,24 @@ private slots:
         QCOMPARE(aggregator.model(), nullptr);
         QCOMPARE(modelChangedSpy.count(), 2);
         QCOMPARE(valueChangedSpy.count(), 0);
+    }
+
+    void testSourceModelDestroyed() {
+        SumAggregator aggregator;
+        auto sourceModel = std::make_unique<TestModel>(
+            QList<QPair<QString, QVariantList>> {
+                { "balance", { 1.5, 2.5 }}
+            });
+
+        aggregator.setRoleName("balance");
+        aggregator.setModel(sourceModel.get());
+        QCOMPARE(aggregator.value(), 4.0);
+
+        sourceModel.reset();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(aggregator.model(), nullptr);
+        QCOMPARE(aggregator.value(), 0.0);
     }
 
     void testRoleName() {

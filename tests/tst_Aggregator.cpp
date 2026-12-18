@@ -1,6 +1,8 @@
 #include <QTest>
 #include <QSignalSpy>
 
+#include <memory>
+
 #include <qtmodelstoolkit/aggregator.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
 
@@ -108,6 +110,74 @@ private slots:
         sourceModel.reset();
         valueChangedSpyCount++;
         QCOMPARE(valueChangedSpy.count(), valueChangedSpyCount);
+    }
+
+    void sourceModelDestroyedTest()
+    {
+        ChildAggregator aggregator;
+
+        auto sourceModel = std::make_unique<TestModel>(
+            QList<QPair<QString, QVariantList>> {
+                { "balance", { 1, 2, 3 }}
+            });
+
+        TestModel sourceModel2(QList<QPair<QString, QVariantList>> {
+            { "balance", { 4, 5 }}
+        });
+
+        aggregator.setModel(sourceModel.get());
+
+        QSignalSpy modelChangedSpy(&aggregator, &Aggregator::modelChanged);
+        QSignalSpy valueChangedSpy(&aggregator, &Aggregator::valueChanged);
+
+        sourceModel.reset();
+
+        QCOMPARE(aggregator.model(), nullptr);
+
+        // other users of the source model may be not notified yet, so the
+        // aggregator is notified asynchronously
+        QCOMPARE(modelChangedSpy.count(), 0);
+        QCOMPARE(valueChangedSpy.count(), 0);
+
+        QCoreApplication::processEvents();
+
+        QCOMPARE(modelChangedSpy.count(), 1);
+        QCOMPARE(valueChangedSpy.count(), 1);
+
+        aggregator.setModel(&sourceModel2);
+
+        QCOMPARE(aggregator.model(), &sourceModel2);
+        QCOMPARE(modelChangedSpy.count(), 2);
+        QCOMPARE(valueChangedSpy.count(), 2);
+    }
+
+    void sourceModelDestroyedAndReplacedTest()
+    {
+        ChildAggregator aggregator;
+
+        auto sourceModel = std::make_unique<TestModel>(
+            QList<QPair<QString, QVariantList>> {
+                { "balance", { 1, 2, 3 }}
+            });
+
+        TestModel sourceModel2(QList<QPair<QString, QVariantList>> {
+            { "balance", { 4, 5 }}
+        });
+
+        aggregator.setModel(sourceModel.get());
+
+        QSignalSpy modelChangedSpy(&aggregator, &Aggregator::modelChanged);
+
+        sourceModel.reset();
+        aggregator.setModel(&sourceModel2);
+
+        QCOMPARE(modelChangedSpy.count(), 1);
+
+        QCoreApplication::processEvents();
+
+        // no notification about destroyed model when already replaced
+        QCOMPARE(modelChangedSpy.count(), 1);
+        QCOMPARE(aggregator.model(), &sourceModel2);
     }
 };
 
