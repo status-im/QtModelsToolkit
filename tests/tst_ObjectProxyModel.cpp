@@ -309,8 +309,8 @@ private slots:
 
         const auto expRoleName = QStringLiteral("undefined");
         QTest::ignoreMessage(QtWarningMsg,
-                             QRegularExpression(QStringLiteral(".*findExpectedRoles*.")));
-        QTest::ignoreMessage(QtWarningMsg, QStringLiteral("Expected role \"%1\" not found!").arg(expRoleName).toLatin1());
+                             QStringLiteral("ObjectProxyModel: expected role \"%1\" not found!")
+                             .arg(expRoleName).toLatin1());
 
         model.setExpectedRoles({ expRoleName });
 

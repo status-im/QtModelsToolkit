@@ -6,6 +6,7 @@
 #include <QQmlComponent>
 #include <QQmlContext>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -57,14 +58,10 @@ signals:
 protected slots:
     void resetInternalData() override;
 
-private slots:
-    void emitQueuedDataChanged();
-
 private:
     struct Entry {
         std::unique_ptr<QObject> proxy;
         QObject* rowData = nullptr;
-        QQmlContext* context = nullptr;
         std::unique_ptr<RowChangeTracker> tracker;
     };
 
@@ -82,20 +79,21 @@ private:
     static QMetaProperty findProperty(const QObject* instance,
                                       const ExposedProperty& property);
 
+    void resetWithRoles(const std::function<void()>& changeRoles);
+
     void queueDataChanged();
+    void emitQueuedDataChanged();
 
     QObject* createRowData(QQmlEngine* engine) const;
 
     bool isChangeAllowed(const char* property) const;
     void releaseRowObjects();
     void emitAllDataChanged();
+    QVector<int> exposedRoleIds() const;
 
     void initRoles();
     void updateRoleNames();
-    void updateIndexes(int from, int to);
-
-    QHash<int, QByteArray> findExpectedRoles(const QHash<int, QByteArray> &roleNames,
-                                             const QStringList &expectedRoles);
+    void updateIndexesFrom(int first);
 
     QPointer<QQmlComponent> m_delegate;
     QHash<int, QByteArray> m_expectedRoleNames;

@@ -28,6 +28,33 @@ void setRowValue(QObject* rowData, const QByteArray& name, const QVariant& value
         rowData->setProperty(name, value);
 }
 
+QHash<int, QByteArray> findExpectedRoles(const QHash<int, QByteArray>& roleNames,
+                                         const QStringList& expectedRoles)
+{
+    if (roleNames.isEmpty() || expectedRoles.isEmpty())
+        return {};
+
+    QHash<int, QByteArray> expected;
+
+    for (const auto& role : expectedRoles) {
+        const auto name = role.toUtf8();
+        const auto keys = roleNames.keys(name);
+
+        if (keys.size() == 1) {
+            expected.insert(keys.first(), name);
+        } else if (keys.isEmpty()) {
+            qWarning().nospace() << "ObjectProxyModel: expected role " << role
+                                 << " not found!";
+        } else {
+            qWarning() << "ObjectProxyModel: malformed source model, multiple "
+                          "roles found for expected role" << role;
+            return {};
+        }
+    }
+
+    return expected;
+}
+
 } // unnamed namespace
 
 /*
@@ -166,65 +193,50 @@ void ObjectProxyModel::setSourceModel(QAbstractItemModel* model)
         return;
     }
 
-    connect(model, &QAbstractItemModel::rowsMoved, this, [this] {
-        updateIndexes(0, m_container.size() - 1);
-    });
+    const auto updateAllIndexes = [this] { updateIndexesFrom(0); };
+    const auto updateIndexesAfter = [this](const QModelIndex& /*parent*/,
+                                           int first) {
+        updateIndexesFrom(first);
+    };
 
-    connect(model, &QAbstractItemModel::layoutChanged, this, [this] {
-        updateIndexes(0, m_container.size() - 1);
-    });
-
-    connect(model, &QAbstractItemModel::rowsRemoved, this,
-            [this](const QModelIndex& /*parent*/, int first, int /*last*/) {
-        Q_ASSERT(first >= 0);
-
-        if (static_cast<std::size_t>(first) >= m_container.size())
-            return;
-
-        Q_ASSERT(m_container.size() > 0);
-        auto updateLast = m_container.size() - 1;
-
-        if (static_cast<std::size_t>(first) <= updateLast)
-            updateIndexes(first, updateLast);
-    });
-
-    connect(model, &QAbstractItemModel::rowsInserted, this,
-            [this](const QModelIndex& /*parent*/, int first, int /*last*/) {
-        updateIndexes(first, m_container.size() - 1);
-    });
+    connect(model, &QAbstractItemModel::rowsMoved, this, updateAllIndexes);
+    connect(model, &QAbstractItemModel::layoutChanged, this, updateAllIndexes);
+    connect(model, &QAbstractItemModel::rowsRemoved, this, updateIndexesAfter);
+    connect(model, &QAbstractItemModel::rowsInserted, this, updateIndexesAfter);
 
     connect(model, &QAbstractItemModel::dataChanged, this,
-            [this, model](const QModelIndex& topLeft,
+            [this](const QModelIndex& topLeft,
                 const QModelIndex& bottomRight, const auto& roles)
     {
         if (!topLeft.isValid() || !bottomRight.isValid())
             return;
 
         // Empty list of roles means that any role may have changed.
-        QHash<int, QByteArray> changedRoles;
+        const auto isChanged = [&roles](int role) {
+            return roles.isEmpty() || roles.contains(role);
+        };
 
-        for (auto it = m_expectedRoleNames.cbegin();
-             it != m_expectedRoleNames.cend(); ++it) {
-            if (roles.isEmpty() || roles.contains(it.key()))
-                changedRoles.insert(it.key(), it.value());
-        }
+        // Setting values may call signal handlers changing roles of the model,
+        // the copy keeps the iteration valid.
+        const auto expectedRoleNames = m_expectedRoleNames;
 
-        if (changedRoles.isEmpty())
+        if (std::none_of(expectedRoleNames.keyBegin(),
+                         expectedRoleNames.keyEnd(), isChanged))
             return;
 
-        auto first = topLeft.row();
-        auto last = bottomRight.row();
-
-        for (auto idx = first; idx <= last; idx++) {
-            auto rowData = m_container[idx].rowData;
+        for (auto row = topLeft.row(); row <= bottomRight.row(); row++) {
+            auto rowData = m_container[row].rowData;
 
             if (rowData == nullptr)
                 continue;
 
-            const auto sourceIndex = model->index(idx, 0);
+            const auto sourceIndex = topLeft.sibling(row, 0);
 
-            for (auto it = changedRoles.cbegin(); it != changedRoles.cend(); ++it)
-                setRowValue(rowData, it.value(), model->data(sourceIndex, it.key()));
+            for (auto it = expectedRoleNames.cbegin();
+                 it != expectedRoleNames.cend(); ++it) {
+                if (isChanged(it.key()))
+                    setRowValue(rowData, it.value(), sourceIndex.data(it.key()));
+            }
         }
     });
 
@@ -282,19 +294,28 @@ void ObjectProxyModel::setExpectedRoles(const QStringList& expectedRoles)
     if (m_expectedRoles == expectedRoles || !isChangeAllowed("expectedRoles"))
         return;
 
-    bool hasSource = sourceModel() != nullptr;
+    resetWithRoles([this, &expectedRoles] { m_expectedRoles = expectedRoles; });
+
+    emit expectedRolesChanged();
+}
+
+/*
+    Applies the change of roles given as a function, resetting the model if it
+    has a source.
+*/
+void ObjectProxyModel::resetWithRoles(const std::function<void()>& changeRoles)
+{
+    const bool hasSource = sourceModel() != nullptr;
 
     if (hasSource)
         beginResetModel();
 
     releaseRowObjects(); // bound to the previous roles
 
-    m_expectedRoles = expectedRoles;
+    changeRoles();
 
     if (hasSource)
         endResetModel();
-
-    emit expectedRolesChanged();
 }
 
 /*!
@@ -313,21 +334,13 @@ void ObjectProxyModel::setExposedRoles(const QStringList& exposedRoles)
     if (m_exposedRoles == exposedRoles || !isChangeAllowed("exposedRoles"))
         return;
 
-    bool hasSource = sourceModel() != nullptr;
+    resetWithRoles([this, &exposedRoles] {
+        m_exposedRoles = exposedRoles;
+        m_exposedProperties.clear();
 
-    if (hasSource)
-        beginResetModel();
-
-    releaseRowObjects(); // bound to the previous roles
-
-    m_exposedRoles = exposedRoles;
-    m_exposedProperties.clear();
-
-    for (const auto& exposedRole : exposedRoles)
-        m_exposedProperties.push_back({ exposedRole.toUtf8() });
-
-    if (hasSource)
-        endResetModel();
+        for (const auto& exposedRole : exposedRoles)
+            m_exposedProperties.push_back({ exposedRole.toUtf8() });
+    });
 
     emit exposedRolesChanged();
 }
@@ -410,7 +423,6 @@ QObject* ObjectProxyModel::proxyObject(int index) const
     }
 
     entry.proxy.reset(instance);
-    entry.context = context;
     entry.rowData = rowData;
     entry.tracker = std::move(tracker);
 
@@ -493,7 +505,7 @@ void ObjectProxyModel::queueDataChanged()
 {
     if (!m_dataChangedQueued) {
         m_dataChangedQueued = true;
-        QMetaObject::invokeMethod(this, "emitQueuedDataChanged",
+        QMetaObject::invokeMethod(this, [this] { emitQueuedDataChanged(); },
                                   Qt::QueuedConnection);
     }
 }
@@ -524,12 +536,9 @@ void ObjectProxyModel::emitQueuedDataChanged()
     if (first == -1)
         return;
 
-    QVector<int> roles(m_exposedRolesMap.keyBegin(),
-                       m_exposedRolesMap.keyEnd());
-
     // Single range covering all changed rows instead of a signal per row, to not
     // trigger e.g. sorting in attached proxies multiple times.
-    emit this->dataChanged(index(first, 0), index(last, 0), roles);
+    emit dataChanged(index(first, 0), index(last, 0), exposedRoleIds());
 }
 
 /*
@@ -572,10 +581,12 @@ void ObjectProxyModel::emitAllDataChanged()
     if (m_exposedRolesMap.isEmpty())
         return;
 
-    QVector<int> roles(m_exposedRolesMap.keyBegin(),
-                       m_exposedRolesMap.keyEnd());
+    emit dataChanged(index(0, 0), index(count - 1, 0), exposedRoleIds());
+}
 
-    emit this->dataChanged(index(0, 0), index(count - 1, 0), roles);
+QVector<int> ObjectProxyModel::exposedRoleIds() const
+{
+    return { m_exposedRolesMap.keyBegin(), m_exposedRolesMap.keyEnd() };
 }
 
 void ObjectProxyModel::initRoles()
@@ -602,12 +613,7 @@ void ObjectProxyModel::updateRoleNames()
 
     m_expectedRoleNames = findExpectedRoles(roles, m_expectedRoles);
 
-    const auto keys = roles.keys();
-    const auto maxElementIt = std::max_element(keys.begin(), keys.end());
-
-    Q_ASSERT(maxElementIt != keys.end());
-
-    auto maxRoleKey = *maxElementIt;
+    auto maxRoleKey = *std::max_element(roles.keyBegin(), roles.keyEnd());
 
     for (std::size_t i = 0; i < m_exposedProperties.size(); i++) {
         const auto& exposedRoleByteArray = m_exposedProperties[i].name;
@@ -630,43 +636,16 @@ void ObjectProxyModel::updateRoleNames()
     m_roleNames = roles;
 }
 
-void ObjectProxyModel::updateIndexes(int from, int to)
+void ObjectProxyModel::updateIndexesFrom(int first)
 {
-    for (auto i = from; i <= to; i++) {
+    for (auto i = static_cast<std::size_t>(std::max(first, 0));
+         i < m_container.size(); i++) {
         auto& entry = m_container[i];
 
         if (entry.proxy)
-            setRowValue(entry.rowData, QByteArrayLiteral("index"), i);
+            setRowValue(entry.rowData, QByteArrayLiteral("index"),
+                        static_cast<int>(i));
     }
-}
-
-QHash<int, QByteArray> ObjectProxyModel::findExpectedRoles(
-        const QHash<int, QByteArray> &roleNames,
-        const QStringList &expectedRoles)
-{
-    if (roleNames.isEmpty() || expectedRoles.isEmpty())
-        return {};
-
-    QHash<int, QByteArray> expected;
-
-    for (auto &role : expectedRoles) {
-        auto expectedKeys = roleNames.keys(role.toUtf8());
-        auto expectedKeysCount = expectedKeys.size();
-
-        if (expectedKeysCount == 1)
-            expected.insert(expectedKeys.first(), role.toUtf8());
-        else if (expectedKeysCount == 0) {
-            qWarning() << Q_FUNC_INFO;
-            qWarning() << "Expected role" << role << "not found!";
-        } else {
-            qWarning() << Q_FUNC_INFO;
-            qWarning()
-                << "Malformed source model - multiple roles found for given expected role name!";
-            return {};
-        }
-    }
-
-    return expected;
 }
 
 } // namespace qtmt
