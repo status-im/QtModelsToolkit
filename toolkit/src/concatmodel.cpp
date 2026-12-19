@@ -965,6 +965,10 @@ void ConcatModel::endSourceLayoutChange(int sourceIndex)
 
         const auto model = m_sources[i]->model();
         m_rowCounts[i] = model ? model->rowCount() : 0;
+
+        // Roles may appear along with the first rows, as on insertion
+        if (model && !m_rolesMappingInitializationFlags[i])
+            initRolesMapping(i, model);
     }
 
     QModelIndexList from, to;

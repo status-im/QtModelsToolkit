@@ -72,6 +72,39 @@ private:
     QStringList m_names;
 };
 
+// Has no roles and no rows until both appear within
+// layoutAboutToBeChanged/layoutChanged, with no insertion or reset.
+class LateRolesModel : public QAbstractListModel {
+public:
+    explicit LateRolesModel(int nameRole) : m_nameRole(nameRole) {}
+
+    int rowCount(const QModelIndex& parent = {}) const override {
+        return parent.isValid() ? 0 : m_names.size();
+    }
+
+    QVariant data(const QModelIndex& index, int role) const override {
+        if (!index.isValid() || m_names.isEmpty() || role != m_nameRole)
+            return {};
+        return m_names.at(index.row());
+    }
+
+    QHash<int, QByteArray> roleNames() const override {
+        if (m_names.isEmpty())
+            return {};
+        return {{ m_nameRole, "name" }};
+    }
+
+    void setNames(const QStringList& names) {
+        emit layoutAboutToBeChanged();
+        m_names = names;
+        emit layoutChanged();
+    }
+
+private:
+    int m_nameRole;
+    QStringList m_names;
+};
+
 } // unnamed namespace
 
 class TestConcatModel: public QObject
@@ -4107,6 +4140,49 @@ private slots:
 
     // Initialization triggered by a model swap of the first source must keep
     // the following sources tracked.
+    void rolesAppearingWithLayoutChangeTest_data() {
+        QTest::addColumn<int>("nameRole");
+
+        // the same role id as in the other source and a different one
+        QTest::newRow("same role id") << 0;
+        QTest::newRow("different role id") << 7;
+    }
+
+    void rolesAppearingWithLayoutChangeTest() {
+        QFETCH(int, nameRole);
+
+        LateRolesModel sourceModel1(nameRole);
+        TestModel sourceModel2(QList<QPair<QString, QVariantList>>{
+            { "name", { "C", "D" }}
+        });
+
+        ConcatModel model;
+        model.classBegin();
+
+        QAbstractItemModelTester tester(
+                    &model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+
+        QQmlListProperty<SourceModel> sources = model.sources();
+        SourceModel sm1, sm2;
+        sm1.setModel(&sourceModel1);
+        sm2.setModel(&sourceModel2);
+        sources.append(&sources, &sm1);
+        sources.append(&sources, &sm2);
+
+        model.componentComplete();
+        QCOMPARE(model.rowCount(), 2);
+
+        sourceModel1.setNames({ "A", "B" });
+
+        QCOMPARE(model.rowCount(), 4);
+
+        const auto role = roleForName(model.roleNames(), "name");
+        QCOMPARE(model.data(model.index(0), role), "A");
+        QCOMPARE(model.data(model.index(1), role), "B");
+        QCOMPARE(model.data(model.index(2), role), "C");
+        QCOMPARE(model.data(model.index(3), role), "D");
+    }
+
     void sourcesAfterInitializingSwapAreTrackedTest() {
         TestModel sourceModel1(QList<QString>{ "name" });
         TestModel sourceModel2(QList<QString>{ "name" });
