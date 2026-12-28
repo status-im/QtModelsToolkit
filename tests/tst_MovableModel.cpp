@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QQmlEngine>
+#include <QRegularExpression>
 #include <QSortFilterProxyModel>
 
 #include <qtmodelstoolkit/movablemodel.h>
@@ -895,24 +896,137 @@ private slots:
         QCOMPARE(rows(model), QStringList{"first"} + sourceRows);
     }
 
-    void syncOrderDuringSourceLayoutChangeTest()
+    void replacingSourceDuringSourceLayoutChangeTest()
     {
+        LayoutChangingModel sourceModel({"a", "b", "c", "d"});
+        LayoutChangingModel otherSourceModel({"x", "y"});
+
+        MovableModel model;
+        model.setSourceModel(&sourceModel);
+        model.move(0, 3);
+
+        connect(&model, &MovableModel::rowsRemoved, &model, [&] {
+            model.setSourceModel(&otherSourceModel);
+        });
+
+        sourceModel.setRows({"e", "b", "f", "d"});
+
+        QCOMPARE(model.synced(), true);
+        QCOMPARE(rows(model), QStringList({"x", "y"}));
+
+        model.move(0, 1);
+        QCOMPARE(rows(model), QStringList({"y", "x"}));
+    }
+
+    void reorderingWhenRowsAreChangingTest_data()
+    {
+        QTest::addColumn<QString>("operation");
+        QTest::addColumn<QString>("signal");
+        QTest::addColumn<QStringList>("expectedRows");
+
+        // rows before the operation: b, c, d, a
+        const QStringList removed{"c", "d", "a"};
+        const QStringList inserted{"b", "x", "c", "d", "a"};
+        const QStringList replaced{"b", "d", "x", "y"};
+        const QStringList moved{"c", "d", "b", "a"};
+
+        QTest::newRow("removal, before") << "remove" << "rowsAboutToBeRemoved" << removed;
+        QTest::newRow("removal, after") << "remove" << "rowsRemoved" << removed;
+        QTest::newRow("insertion, before") << "insert" << "rowsAboutToBeInserted" << inserted;
+        QTest::newRow("layout change, before removal") << "replace" << "rowsAboutToBeRemoved" << replaced;
+        QTest::newRow("layout change, after removal") << "replace" << "rowsRemoved" << replaced;
+        QTest::newRow("layout change, before insertion") << "replace" << "rowsAboutToBeInserted" << replaced;
+        QTest::newRow("move, before") << "move" << "rowsAboutToBeMoved" << moved;
+    }
+
+    void reorderingWhenRowsAreChangingTest()
+    {
+        QFETCH(QString, operation);
+        QFETCH(QString, signal);
+        QFETCH(QStringList, expectedRows);
+
         LayoutChangingModel sourceModel({"a", "b", "c", "d"});
 
         MovableModel model;
         model.setSourceModel(&sourceModel);
         model.move(0, 3);
 
-        connect(&model, &MovableModel::rowsRemoved, &model,
+        bool called = false;
+
+        const auto callOn = [&](const QString& name, auto signalPtr) {
+            if (name != signal)
+                return;
+
+            connect(&model, signalPtr, &model, [&] {
+                if (std::exchange(called, true))
+                    return;
+
+                model.syncOrder();
+                model.move(0, 1);
+            });
+        };
+
+        callOn("rowsAboutToBeRemoved", &MovableModel::rowsAboutToBeRemoved);
+        callOn("rowsRemoved", &MovableModel::rowsRemoved);
+        callOn("rowsAboutToBeInserted", &MovableModel::rowsAboutToBeInserted);
+        callOn("rowsAboutToBeMoved", &MovableModel::rowsAboutToBeMoved);
+
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(
+                                 R"(^MovableModel: syncOrder\(\) cannot be called)"));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(
+                                 R"(^MovableModel: move\(\) cannot be called)"));
+
+        if (operation == "remove")
+            sourceModel.remove(1);
+        else if (operation == "insert")
+            sourceModel.insert(1, "x");
+        else if (operation == "replace")
+            sourceModel.setRows({"x", "b", "y", "d"});
+        else
+            model.move(0, 2);
+
+        QVERIFY(called);
+        QCOMPARE(model.synced(), false);
+        QCOMPARE(rows(model), expectedRows);
+
+        // allowed when the change is finished
+        model.move(0, 1);
+        QCOMPARE(rows(model).mid(0, 2),
+                 QStringList({expectedRows.at(1), expectedRows.at(0)}));
+
+        model.syncOrder();
+        QCOMPARE(model.synced(), true);
+        QCOMPARE(rows(model), rows(sourceModel));
+    }
+
+    void reorderingAfterChangeOfRowsTest()
+    {
+        LayoutChangingModel sourceModel({"a", "b", "c", "d"});
+
+        MovableModel model;
+        model.setSourceModel(&sourceModel);
+
+        QTest::failOnWarning(QRegularExpression(".*"));
+
+        // the change is already finished in these handlers
+        connect(&model, &MovableModel::rowsInserted, &model,
+                &MovableModel::syncOrder);
+        connect(&model, &MovableModel::rowsMoved, &model,
                 &MovableModel::syncOrder);
 
-        sourceModel.setRows({"x", "b", "y", "d"});
-
+        model.move(0, 3);
         QCOMPARE(model.synced(), true);
-        QCOMPARE(rows(model), QStringList({"x", "b", "y", "d"}));
+        QCOMPARE(rows(model), QStringList({"a", "b", "c", "d"}));
 
-        sourceModel.insert(4, "z");
-        QCOMPARE(rows(model), QStringList({"x", "b", "y", "d", "z"}));
+        model.desyncOrder();
+        sourceModel.insert(1, "x");
+        QCOMPARE(model.synced(), true);
+        QCOMPARE(rows(model), QStringList({"a", "x", "b", "c", "d"}));
+
+        model.desyncOrder();
+        sourceModel.setRows({"a", "y", "x", "b", "c", "d"});
+        QCOMPARE(model.synced(), true);
+        QCOMPARE(rows(model), QStringList({"a", "y", "x", "b", "c", "d"}));
     }
 
     void dataChangeWhenSyncedTest()

@@ -143,6 +143,9 @@ void MovableModel::desyncOrderInternal()
         connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
                 &MovableModel::sourceRowsAboutToBeRemoved);
 
+        connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this,
+                &MovableModel::sourceRowsRemoved);
+
         connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
                 &MovableModel::desyncedSourceLayoutChanged);
 
@@ -160,10 +163,13 @@ void MovableModel::desyncOrderInternal()
     \qmlmethod void MovableModel::syncOrder()
 
     Restores the order of the source in a proxy and marks the proxy as synced.
+
+    Like \l move, it cannot be called while rows are being changed, e.g. in a
+    handler of \c rowsRemoved. Such call is ignored with a warning.
 */
 void MovableModel::syncOrder()
 {
-    if (m_synced || m_sourceModel == nullptr)
+    if (m_synced || m_sourceModel == nullptr || !isReorderingAllowed("syncOrder"))
         return;
 
     emit layoutAboutToBeChanged();
@@ -190,6 +196,7 @@ void MovableModel::syncOrderInternal()
     }
 
     m_indexes.clear();
+    m_rowsChanging = false;
 
     if (!m_synced) {
         m_synced = true;
@@ -211,7 +218,7 @@ void MovableModel::move(int from, int to, int count)
         return;
     }
 
-    if (from == to)
+    if (from == to || !isReorderingAllowed("move"))
         return;
 
     const int sourceFirst = from;
@@ -223,6 +230,7 @@ void MovableModel::move(int from, int to, int count)
     if (wasSynced)
         desyncOrderInternal();
 
+    m_rowsChanging = true;
     beginMoveRows({}, sourceFirst, sourceLast, {}, destinationRow);
 
     std::vector<QPersistentModelIndex> movedIndexes;
@@ -237,6 +245,7 @@ void MovableModel::move(int from, int to, int count)
                      std::move_iterator(movedIndexes.begin()),
                      std::move_iterator(movedIndexes.end()));
 
+    m_rowsChanging = false;
     endMoveRows();
 
     // Emitted when the move is finished because handlers may sync the order. It
@@ -348,6 +357,7 @@ void MovableModel::sourceRowsInserted(const QModelIndex& parent, int first,
 {
     Q_ASSERT(!parent.isValid());
 
+    m_rowsChanging = true;
     beginInsertRows({}, first, last);
 
     int oldCount = m_indexes.size();
@@ -361,6 +371,7 @@ void MovableModel::sourceRowsInserted(const QModelIndex& parent, int first,
     std::rotate(m_indexes.begin() + first, m_indexes.begin() + oldCount,
                 m_indexes.end());
 
+    m_rowsChanging = false;
     endInsertRows();
 }
 
@@ -369,6 +380,8 @@ void MovableModel::sourceRowsAboutToBeRemoved(const QModelIndex& parent,
 {
     Q_ASSERT(!parent.isValid());
     Q_ASSERT(!m_synced);
+
+    m_rowsChanging = true; // until the source removes the rows
 
     std::vector<int> indicesToRemove;
     indicesToRemove.reserve(last - first + 1);
@@ -381,6 +394,11 @@ void MovableModel::sourceRowsAboutToBeRemoved(const QModelIndex& parent,
     }
 
     removeScatteredRows(indicesToRemove);
+}
+
+void MovableModel::sourceRowsRemoved()
+{
+    m_rowsChanging = false;
 }
 
 /*
@@ -404,9 +422,10 @@ void MovableModel::desyncedSourceLayoutChanged()
             removedRows.push_back(i);
     }
 
+    m_rowsChanging = true;
     removeScatteredRows(removedRows);
 
-    // synced by a handler of rowsRemoved, all rows are already exposed
+    // source replaced by a handler of rowsRemoved
     if (m_synced)
         return;
 
@@ -417,8 +436,10 @@ void MovableModel::desyncedSourceLayoutChanged()
             newIndexes.emplace_back(m_sourceModel->index(i, 0));
     }
 
-    if (newIndexes.empty())
+    if (newIndexes.empty()) {
+        m_rowsChanging = false;
         return;
+    }
 
     const int oldCount = m_indexes.size();
     const int newCount = newIndexes.size();
@@ -428,6 +449,7 @@ void MovableModel::desyncedSourceLayoutChanged()
     m_indexes.insert(m_indexes.end(), std::move_iterator(newIndexes.begin()),
                      std::move_iterator(newIndexes.end()));
 
+    m_rowsChanging = false;
     endInsertRows();
 }
 
@@ -469,10 +491,26 @@ void MovableModel::removeScatteredRows(const std::vector<int>& rows)
 
         endRemoveRows();
 
-        // synced by a handler of rowsRemoved
+        // source replaced by a handler of rowsRemoved
         if (m_synced)
             return;
     }
+}
+
+/*
+    Handlers of signals emitted while rows are being changed must not reorder
+    them, as positions of the rows are already determined and the source may be
+    still in the middle of the change.
+*/
+bool MovableModel::isReorderingAllowed(const char* method) const
+{
+    if (!m_rowsChanging)
+        return true;
+
+    qWarning().nospace() << "MovableModel: " << method << "() cannot be called "
+                            "while rows are being changed, the call is ignored. "
+                            "Use Qt.callLater() to call it later.";
+    return false;
 }
 
 void MovableModel::connectSignalsForSyncedState()
@@ -535,6 +573,9 @@ void MovableModel::connectSignalsForSyncedState()
 
     disconnect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
             &MovableModel::sourceRowsAboutToBeRemoved);
+
+    disconnect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this,
+            &MovableModel::sourceRowsRemoved);
 
     disconnect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
             &MovableModel::desyncedSourceLayoutChanged);
