@@ -6,6 +6,7 @@
 #include <QQmlEngine>
 #include <QQmlExpression>
 #include <QRegularExpression>
+#include <QStandardItemModel>
 
 #include <qtmodelstoolkit/modelquery.h>
 #include <qtmodelstoolkit/testing/listmodelwrapper.h>
@@ -50,6 +51,71 @@ private slots:
         QCOMPARE(utils.indexOf(model, "balance", 3), 2);
         QCOMPARE(utils.indexOf(model, "balance", 4), 3);
         QCOMPARE(utils.indexOf(model, "balance", "4"), 3);
+    }
+
+    void testContains()
+    {
+        QQmlEngine engine;
+
+        ListModelWrapper model(engine, R"([
+            { name: "Abc", balance: 1, valid: true },
+            { name: "", balance: 2, valid: true }
+        ])");
+
+        ModelQuery utils;
+
+        QVERIFY(!utils.contains(nullptr, "name", "Abc"));
+        QVERIFY(!utils.contains(model, "notExisting", "Abc"));
+
+        QVERIFY(utils.contains(model, "name", "Abc"));
+        QVERIFY(utils.contains(model, "name", ""));
+        QVERIFY(!utils.contains(model, "name", "Ab"));
+
+        QVERIFY(!utils.contains(model, "name", "aBC"));
+        QVERIFY(!utils.contains(model, "name", "aBC", Qt::CaseSensitive));
+        QVERIFY(utils.contains(model, "name", "aBC", Qt::CaseInsensitive));
+
+        QVERIFY(utils.contains(model, "balance", 2));
+        QVERIFY(utils.contains(model, "balance", "2"));
+        QVERIFY(!utils.contains(model, "balance", 3));
+        QVERIFY(!utils.contains(model, "balance", ""));
+
+        QVERIFY(utils.contains(model, "valid", true));
+        QVERIFY(utils.contains(model, "valid", "true"));
+        QVERIFY(utils.contains(model, "valid", 1));
+        QVERIFY(!utils.contains(model, "valid", false));
+
+        ListModelWrapper emptyModel(engine);
+        QVERIFY(!utils.contains(emptyModel, "name", "Abc"));
+    }
+
+    void testContainsNotConvertibleToString()
+    {
+        QObject object, otherObject;
+
+        QStandardItemModel model;
+        model.setItemRoleNames({{ Qt::UserRole, "object" },
+                                { Qt::UserRole + 1, "name" },
+                                { Qt::UserRole + 2, "missing" }});
+
+        auto item = new QStandardItem;
+        item->setData(QVariant::fromValue(&object), Qt::UserRole);
+        item->setData("", Qt::UserRole + 1);
+        model.appendRow(item);
+
+        ModelQuery utils;
+
+        QVERIFY(utils.contains(&model, "object", QVariant::fromValue(&object)));
+        QVERIFY(!utils.contains(&model, "object", QVariant::fromValue(&otherObject)));
+        QVERIFY(!utils.contains(&model, "object", ""));
+
+        QVERIFY(utils.contains(&model, "name", ""));
+        QVERIFY(!utils.contains(&model, "name", QVariant()));
+        QVERIFY(!utils.contains(&model, "name", QVariant::fromValue(nullptr)));
+        QVERIFY(!utils.contains(&model, "name", QVariant::fromValue(&object)));
+        QVERIFY(!utils.contains(&model, "name", QVariantMap {{ "a", 1 }}));
+
+        QVERIFY(!utils.contains(&model, "missing", ""));
     }
 
     void testGetDoesNotHandSubmodelToJsGc()

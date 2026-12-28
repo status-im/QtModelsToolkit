@@ -158,12 +158,18 @@ QPersistentModelIndex ModelQuery::persistentIndex(QAbstractItemModel* model,
 
     Checks if \a model contains given \a value for a \a roleName.
 
-    \a mode can be \c Qt.CaseSensitive or \c Qt.CaseInsensitive.
+    Non-empty strings are compared with values converted to strings. \a mode can
+    be \c Qt.CaseSensitive or \c Qt.CaseInsensitive and concerns only that case.
+    Any other \a value is compared in the same way as in \l indexOf.
 */
 bool ModelQuery::contains(QAbstractItemModel* model, const QString& roleName,
                           const QVariant& value, int mode) const
 {
-    if(!model) return false;
+    // Values not convertible to a string (e.g. objects) are converted to an empty
+    // one, therefore only non-empty strings can be reliably compared as strings.
+    if (value.metaType() != QMetaType::fromType<QString>()
+            || value.toString().isEmpty())
+        return indexOf(model, roleName, value) != -1;
 
     Qt::MatchFlags flags = Qt::MatchFixedString; // Qt::CaseInsensitive by default
     if(mode == Qt::CaseSensitive) flags |= Qt::MatchCaseSensitive;
