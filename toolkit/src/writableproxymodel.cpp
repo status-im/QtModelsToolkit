@@ -3,6 +3,7 @@
 #ifdef QT_DEBUG
 #include <QAbstractItemModelTester>
 #endif
+#include <algorithm>
 #include <memory>
 #include <QDebug>
 
@@ -466,13 +467,16 @@ void WritableProxyModelPrivate::adjustInsertedRowsBy(int start, int offset)
 
 void WritableProxyModelPrivate::alignInsertedRowsAtBeginning()
 {
-    for (int i = 0; i < proxyToSourceRowMapping.size(); ++i)
-    {
-        if (proxyToSourceRowMapping[i] != -1)
-            continue;
+    auto indexes = insertedRows.keys();
+    std::sort(indexes.begin(), indexes.end());
 
-        adjustInsertedRowsBy(i, -i);
-    }
+    IndexedValues<QModelIndex> newInsertedRows;
+    newInsertedRows.reserve(indexes.size());
+
+    for (int i = 0; i < indexes.size(); ++i)
+        newInsertedRows.insert(q.createIndex(i, 0), insertedRows.value(indexes[i]));
+
+    insertedRows.swap(newInsertedRows);
 }
 
 WritableProxyModel::WritableProxyModel(QObject* parent)
@@ -1081,12 +1085,11 @@ void WritableProxyModel::onModelAboutToBeReset()
         return;
     }
 
-    for (auto iter = d->cache.begin(); iter != d->cache.end();)
-    {
-        auto key = iter.key();
-        iter++;
-        d->moveFromCacheToInserted(key);
-    }
+    // iterating over a copy because rows are taken from the cache
+    const auto editedRows = d->cache.keys();
+    for (const auto& sourceIndex : editedRows)
+        d->moveFromCacheToInserted(sourceIndex);
+
     d->alignInsertedRowsAtBeginning();
 }
 

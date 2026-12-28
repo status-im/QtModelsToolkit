@@ -3,6 +3,8 @@
 #include <QSignalSpy>
 #include <QTest>
 
+#include <numeric>
+
 #include <qtmodelstoolkit/snapshotmodel.h>
 #include <qtmodelstoolkit/writableproxymodel.h>
 
@@ -709,6 +711,84 @@ private slots:
 
         QCOMPARE(model.getInsertedItems(), QVariantList{});
         QCOMPARE(model.dirty(), false);
+    }
+
+    void modifiedRowsAreKeptAfterSourceModelReset_data()
+    {
+        QTest::addColumn<int>("count");
+        QTest::addColumn<QList<int>>("inserted");
+        QTest::addColumn<QList<int>>("edited");
+
+        QTest::newRow("first two") << 4 << QList<int>{} << QList<int>{ 0, 1 };
+        QTest::newRow("first and last") << 4 << QList<int>{} << QList<int>{ 0, 3 };
+        QTest::newRow("scattered") << 4 << QList<int>{} << QList<int>{ 1, 3 };
+        QTest::newRow("all") << 4 << QList<int>{} << QList<int>{ 0, 1, 2, 3 };
+        QTest::newRow("inserted") << 4 << QList<int>{ 0, 3, 6 } << QList<int>{};
+        QTest::newRow("inserted and edited")
+                << 4 << QList<int>{ 0, 3 } << QList<int>{ 1, 5 };
+
+        QList<int> manyRows(100);
+        std::iota(manyRows.begin(), manyRows.end(), 0);
+        QTest::newRow("many") << 100 << QList<int>{} << manyRows;
+    }
+
+    void modifiedRowsAreKeptAfterSourceModelReset()
+    {
+        QFETCH(int, count);
+        QFETCH(QList<int>, inserted);
+        QFETCH(QList<int>, edited);
+
+        QVariantList titles;
+
+        for (int i = 0; i < count; i++)
+            titles << QString("Token %1").arg(i);
+
+        for (bool toEmpty : { true, false }) {
+            TestSourceModel sourceModel({{ "title", titles }, { "id", titles }});
+
+            WritableProxyModel model;
+            QAbstractItemModelTester tester(&model);
+            model.setSourceModel(&sourceModel);
+
+            for (int row : inserted)
+                QVERIFY(model.insert(row, {{ "title", "New" },
+                                           { "id", QString("New %1").arg(row) }}));
+
+            for (int row : edited)
+                QVERIFY(model.setData(model.index(row, 0), "Edited", 0));
+
+            // modified rows are moved to the beginning, in the same order
+            QStringList expected;
+
+            for (int i = 0; i < model.rowCount(); i++) {
+                const auto title = model.index(i, 0).data(0).toString();
+
+                if (title == "New" || title == "Edited")
+                    expected << model.index(i, 0).data(1).toString();
+            }
+
+            QCOMPARE(expected.size(), inserted.size() + edited.size());
+
+            QVariantList newTitles;
+
+            if (!toEmpty)
+                newTitles << "Other 1" << "Other 2";
+
+            sourceModel.reset({{ "title", newTitles }, { "id", newTitles }});
+
+            for (const auto& title : std::as_const(newTitles))
+                expected << title.toString();
+
+            QStringList ids;
+
+            for (int i = 0; i < model.rowCount(); i++)
+                ids << model.index(i, 0).data(1).toString();
+
+            QCOMPARE(ids, expected);
+            QCOMPARE(model.getInsertedItems().size(),
+                     inserted.size() + edited.size());
+            QCOMPARE(model.dirty(), true);
+        }
     }
 
     void updatedDataIsKeptAfterSourceModelResetToEmpty()
