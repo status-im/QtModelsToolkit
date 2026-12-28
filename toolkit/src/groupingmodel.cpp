@@ -152,12 +152,16 @@ void GroupingModel::setGroupingRoleName(const QString& groupingRoleName)
     if (m_groupingRoleName == groupingRoleName)
         return;
 
+    // nothing to regroup when roles of the source are not known yet
+    const bool resetNeeded = m_rolesInitialized;
+
+    if (resetNeeded)
+        beginResetModel();
+
     m_groupingRoleName = groupingRoleName;
 
-    initSubmodelRole();
-
-    if (m_groupingRole)
-        init();
+    if (resetNeeded)
+        endResetModel();
 
     emit groupingRoleNameChanged();
 }
@@ -334,7 +338,7 @@ void GroupingModel::initSubmodelRole()
     else
         m_groupingRole.reset();
 
-    if (!m_groupingRole && m_rolesInitialized && !m_groupingRoleName.isEmpty())
+    if (!m_groupingRole && !m_groupingRoleName.isEmpty())
         qWarning().nospace() << "GroupingModel: grouping role "
                              << m_groupingRoleName
                              << " not found in the source model";

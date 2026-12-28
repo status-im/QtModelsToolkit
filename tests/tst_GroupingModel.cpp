@@ -2511,6 +2511,151 @@ private slots:
         QCOMPARE(model.rowCount(), 2);
     }
 
+    void changingGroupingRoleTest()
+    {
+        QQmlEngine engine;
+
+        ListModelWrapper sourceModel(engine, R"([
+            { "name": "A", "category": "x" },
+            { "name": "A", "category": "y" },
+            { "name": "B", "category": "y" },
+            { "name": "C", "category": "z" }
+        ])");
+
+        ListModelWrapper expectedByName(engine, R"([
+            {
+                "name": "A", "category": "x",
+                "submodel": [
+                    { "name": "A", "category": "x" },
+                    { "name": "A", "category": "y" }
+                ]
+            },
+            {
+                "name": "B", "category": "y",
+                "submodel": [
+                    { "name": "B", "category": "y" }
+                ]
+            },
+            {
+                "name": "C", "category": "z",
+                "submodel": [
+                    { "name": "C", "category": "z" }
+                ]
+            }
+        ])");
+
+        ListModelWrapper expectedByCategory(engine, R"([
+            {
+                "name": "A", "category": "x",
+                "submodel": [
+                    { "name": "A", "category": "x" }
+                ]
+            },
+            {
+                "name": "A", "category": "y",
+                "submodel": [
+                    { "name": "A", "category": "y" },
+                    { "name": "B", "category": "y" }
+                ]
+            },
+            {
+                "name": "C", "category": "z",
+                "submodel": [
+                    { "name": "C", "category": "z" }
+                ]
+            }
+        ])");
+
+        GroupingModel model;
+        model.setSourceModel(sourceModel);
+        QCOMPARE(model.rowCount(), 0);
+
+        QSignalSpy roleNameSpy(&model, &GroupingModel::groupingRoleNameChanged);
+
+        // the role set after the source model
+        {
+            ModelSignalsSpy signalsSpy(&model);
+            model.setGroupingRoleName("name");
+
+            QCOMPARE(signalsSpy.count(), 2);
+            QCOMPARE(signalsSpy.modelAboutToBeResetSpy.count(), 1);
+            QCOMPARE(signalsSpy.modelResetSpy.count(), 1);
+            QCOMPARE(roleNameSpy.count(), 1);
+            QVERIFY(isSame(model, *expectedByName.model()));
+        }
+
+        // changed to another one
+        {
+            ModelSignalsSpy signalsSpy(&model);
+            model.setGroupingRoleName("category");
+
+            QCOMPARE(signalsSpy.count(), 2);
+            QCOMPARE(signalsSpy.modelAboutToBeResetSpy.count(), 1);
+            QCOMPARE(signalsSpy.modelResetSpy.count(), 1);
+            QCOMPARE(roleNameSpy.count(), 2);
+            QVERIFY(isSame(model, *expectedByCategory.model()));
+        }
+
+        // the same role
+        {
+            ModelSignalsSpy signalsSpy(&model);
+            model.setGroupingRoleName("category");
+
+            QCOMPARE(signalsSpy.count(), 0);
+            QCOMPARE(roleNameSpy.count(), 2);
+        }
+
+        // not existing role
+        {
+            QTest::ignoreMessage(QtWarningMsg,
+                                 "GroupingModel: grouping role \"unknown\" "
+                                 "not found in the source model");
+
+            ModelSignalsSpy signalsSpy(&model);
+            model.setGroupingRoleName("unknown");
+
+            QCOMPARE(signalsSpy.count(), 2);
+            QCOMPARE(signalsSpy.modelResetSpy.count(), 1);
+            QCOMPARE(model.rowCount(), 0);
+        }
+
+        // changes of the source are tracked after setting correct role again
+        sourceModel.remove(3);
+        model.setGroupingRoleName("name");
+        sourceModel.append(QJsonArray {
+            QJsonObject {{ "name", "C"}, { "category", "z" }}
+        });
+
+        QVERIFY(isSame(model, *expectedByName.model()));
+    }
+
+    void changingGroupingRoleWithoutRowsTest()
+    {
+        QQmlEngine engine;
+        ListModelWrapper sourceModel(engine);
+
+        GroupingModel model;
+        ModelSignalsSpy signalsSpy(&model);
+
+        // no source model
+        model.setGroupingRoleName("name");
+        QCOMPARE(signalsSpy.count(), 0);
+
+        // roles of the source are not known yet
+        model.setSourceModel(sourceModel);
+        QCOMPARE(signalsSpy.count(), 2);
+
+        model.setGroupingRoleName("category");
+        QCOMPARE(signalsSpy.count(), 2);
+
+        sourceModel.append(QJsonArray {
+            QJsonObject {{ "name", "A"}, { "category", "x" }},
+            QJsonObject {{ "name", "A"}, { "category", "y" }}
+        });
+
+        QCOMPARE(model.rowCount(), 2);
+    }
+
     void unknownGroupingRoleTest_data()
     {
         QTest::addColumn<QString>("roleName");
