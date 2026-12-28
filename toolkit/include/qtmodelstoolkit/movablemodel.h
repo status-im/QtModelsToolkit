@@ -54,6 +54,8 @@ private:
                                    const QVector<int>& roles);
     void sourceRowsInserted(const QModelIndex &parent, int first, int last);
     void sourceRowsAboutToBeRemoved(const QModelIndex &parent, int first, int last);
+    void desyncedSourceLayoutChanged();
+    void removeScatteredRows(const std::vector<int>& rows);
 
     // other
     void connectSignalsForSyncedState();

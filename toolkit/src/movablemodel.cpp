@@ -143,6 +143,9 @@ void MovableModel::desyncOrderInternal()
         connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
                 &MovableModel::sourceRowsAboutToBeRemoved);
 
+        connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
+                &MovableModel::desyncedSourceLayoutChanged);
+
         auto count = m_sourceModel->rowCount();
         m_indexes.reserve(count);
 
@@ -377,15 +380,72 @@ void MovableModel::sourceRowsAboutToBeRemoved(const QModelIndex& parent,
             indicesToRemove.push_back(i);
     }
 
-    if (indicesToRemove.empty())
+    removeScatteredRows(indicesToRemove);
+}
+
+/*
+    Order of the source is not relevant in the desynced state, but some models
+    also add or remove rows within the layout change. Removed rows are removed,
+    the new ones are appended.
+*/
+void MovableModel::desyncedSourceLayoutChanged()
+{
+    const auto count = m_sourceModel->rowCount();
+
+    std::vector<int> removedRows;
+    std::vector<bool> isPresent(count, false); // by row of the source
+
+    for (std::size_t i = 0; i < m_indexes.size(); i++) {
+        const auto sourceRow = m_indexes[i].row();
+
+        if (sourceRow >= 0 && sourceRow < count)
+            isPresent[sourceRow] = true;
+        else
+            removedRows.push_back(i);
+    }
+
+    removeScatteredRows(removedRows);
+
+    // synced by a handler of rowsRemoved, all rows are already exposed
+    if (m_synced)
+        return;
+
+    std::vector<QPersistentModelIndex> newIndexes;
+
+    for (auto i = 0; i < count; i++) {
+        if (!isPresent[i])
+            newIndexes.emplace_back(m_sourceModel->index(i, 0));
+    }
+
+    if (newIndexes.empty())
+        return;
+
+    const int oldCount = m_indexes.size();
+    const int newCount = newIndexes.size();
+
+    beginInsertRows({}, oldCount, oldCount + newCount - 1);
+
+    m_indexes.insert(m_indexes.end(), std::move_iterator(newIndexes.begin()),
+                     std::move_iterator(newIndexes.end()));
+
+    endInsertRows();
+}
+
+/*
+    Removes given rows, provided in ascending order, notifying about every
+    continuous range separately.
+*/
+void MovableModel::removeScatteredRows(const std::vector<int>& rows)
+{
+    if (rows.empty())
         return;
 
     std::vector<std::pair<int, int>> sequences;
-    auto sequenceBegin = indicesToRemove.front();
+    auto sequenceBegin = rows.front();
     auto sequenceEnd = sequenceBegin;
 
-    for (std::size_t i = 1; i < indicesToRemove.size(); i++) {
-        auto idxToRemove = indicesToRemove[i];
+    for (std::size_t i = 1; i < rows.size(); i++) {
+        auto idxToRemove = rows[i];
 
         if (idxToRemove - sequenceEnd == 1) {
             sequenceEnd = idxToRemove;
@@ -408,6 +468,10 @@ void MovableModel::sourceRowsAboutToBeRemoved(const QModelIndex& parent,
                         m_indexes.begin() + it->second + 1);
 
         endRemoveRows();
+
+        // synced by a handler of rowsRemoved
+        if (m_synced)
+            return;
     }
 }
 
@@ -471,6 +535,9 @@ void MovableModel::connectSignalsForSyncedState()
 
     disconnect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
             &MovableModel::sourceRowsAboutToBeRemoved);
+
+    disconnect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
+            &MovableModel::desyncedSourceLayoutChanged);
 }
 
 } // namespace qtmt

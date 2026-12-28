@@ -16,7 +16,74 @@
 #include <qtmodelstoolkit/testing/persistentindexestester.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
 
+#include <utility>
+
 using namespace qtmt;
+
+namespace {
+
+// Model changing the whole content within the layout change
+class LayoutChangingModel : public QAbstractListModel
+{
+public:
+    explicit LayoutChangingModel(const QStringList& rows) : m_rows(rows) {}
+
+    int rowCount(const QModelIndex& parent = {}) const override
+    {
+        return parent.isValid() ? 0 : m_rows.size();
+    }
+
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        return checkIndex(index, CheckIndexOption::IndexIsValid)
+                && role == Qt::DisplayRole ? m_rows.at(index.row()) : QVariant{};
+    }
+
+    void setRows(const QStringList& rows)
+    {
+        emit layoutAboutToBeChanged();
+
+        const auto previousRows = std::exchange(m_rows, rows);
+        const auto from = persistentIndexList();
+        QModelIndexList to;
+
+        for (const auto& persistentIndex : from)
+            to << index(rows.indexOf(previousRows.at(persistentIndex.row())));
+
+        changePersistentIndexList(from, to);
+
+        emit layoutChanged();
+    }
+
+    void insert(int row, const QString& value)
+    {
+        beginInsertRows({}, row, row);
+        m_rows.insert(row, value);
+        endInsertRows();
+    }
+
+    void remove(int row)
+    {
+        beginRemoveRows({}, row, row);
+        m_rows.removeAt(row);
+        endRemoveRows();
+    }
+
+private:
+    QStringList m_rows;
+};
+
+QStringList rows(const QAbstractItemModel& model)
+{
+    QStringList rows;
+
+    for (int i = 0; i < model.rowCount(); i++)
+        rows << model.index(i, 0).data().toString();
+
+    return rows;
+}
+
+} // unnamed namespace
 
 class TestMovableModel : public QObject
 {
@@ -760,6 +827,92 @@ private slots:
 
         QCOMPARE(signalsSpy.rowsRemovedSpy.at(1).at(1), 0);
         QCOMPARE(signalsSpy.rowsRemovedSpy.at(1).at(2), 0);
+    }
+
+    void sourceLayoutChangeWhenDesyncedTest_data()
+    {
+        QTest::addColumn<QStringList>("sourceRows");
+        QTest::addColumn<QStringList>("expectedRows");
+        QTest::addColumn<int>("removals");
+        QTest::addColumn<int>("insertions");
+
+        // rows before the change: b, c, d, a
+        QTest::newRow("reordered") << QStringList{"d", "c", "b", "a"}
+                                   << QStringList{"b", "c", "d", "a"} << 0 << 0;
+        QTest::newRow("removed") << QStringList{"d", "b"}
+                                 << QStringList{"b", "d"} << 2 << 0;
+        QTest::newRow("all removed") << QStringList{} << QStringList{} << 1 << 0;
+        QTest::newRow("added") << QStringList{"x", "a", "b", "y", "c", "d"}
+                               << QStringList{"b", "c", "d", "a", "x", "y"}
+                               << 0 << 1;
+        QTest::newRow("replaced") << QStringList{"x", "b", "y", "d"}
+                                  << QStringList{"b", "d", "x", "y"} << 2 << 1;
+    }
+
+    void sourceLayoutChangeWhenDesyncedTest()
+    {
+        QFETCH(QStringList, sourceRows);
+        QFETCH(QStringList, expectedRows);
+        QFETCH(int, removals);
+        QFETCH(int, insertions);
+
+        LayoutChangingModel sourceModel({"a", "b", "c", "d"});
+
+        MovableModel model;
+        QAbstractItemModelTester tester(&model);
+
+        model.setSourceModel(&sourceModel);
+        model.move(0, 3);
+        QCOMPARE(rows(model), QStringList({"b", "c", "d", "a"}));
+
+        const QPersistentModelIndex indexB = model.index(0, 0);
+        const QPersistentModelIndex indexC = model.index(1, 0);
+
+        ModelSignalsSpy signalsSpy(&model);
+        sourceModel.setRows(sourceRows);
+
+        QCOMPARE(rows(model), expectedRows);
+        QCOMPARE(signalsSpy.rowsRemovedSpy.count(), removals);
+        QCOMPARE(signalsSpy.rowsInsertedSpy.count(), insertions);
+        QCOMPARE(signalsSpy.count(), 2 * (removals + insertions));
+        QCOMPARE(model.synced(), false);
+
+        QCOMPARE(indexB.row(), expectedRows.indexOf("b"));
+        QCOMPARE(indexC.row(), expectedRows.indexOf("c"));
+
+        // further changes are handled properly
+        sourceModel.insert(sourceModel.rowCount(), "last");
+        QCOMPARE(rows(model), expectedRows + QStringList{"last"});
+
+        sourceModel.insert(0, "first");
+        QCOMPARE(rows(model), QStringList{"first"} + expectedRows
+                 + QStringList{"last"});
+
+        sourceModel.remove(sourceModel.rowCount() - 1);
+        QCOMPARE(rows(model), QStringList{"first"} + expectedRows);
+
+        model.syncOrder();
+        QCOMPARE(rows(model), QStringList{"first"} + sourceRows);
+    }
+
+    void syncOrderDuringSourceLayoutChangeTest()
+    {
+        LayoutChangingModel sourceModel({"a", "b", "c", "d"});
+
+        MovableModel model;
+        model.setSourceModel(&sourceModel);
+        model.move(0, 3);
+
+        connect(&model, &MovableModel::rowsRemoved, &model,
+                &MovableModel::syncOrder);
+
+        sourceModel.setRows({"x", "b", "y", "d"});
+
+        QCOMPARE(model.synced(), true);
+        QCOMPARE(rows(model), QStringList({"x", "b", "y", "d"}));
+
+        sourceModel.insert(4, "z");
+        QCOMPARE(rows(model), QStringList({"x", "b", "y", "d", "z"}));
     }
 
     void dataChangeWhenSyncedTest()
