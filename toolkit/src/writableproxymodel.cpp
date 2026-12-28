@@ -289,13 +289,14 @@ void WritableProxyModelPrivate::moveFromCacheToInserted(const QModelIndex& sourc
     // syncedRemovalsInitialized cannot be changed after this point
     syncedRemovalsInitialized = true;
 
-    auto itemData = q.sourceModel()->itemData(sourceIndex);
-    for (auto it = itemData.begin(); it != itemData.end(); ++it)
+    // itemData() is not suitable, by default it omits roles >= Qt::UserRole
+    const auto roles = q.sourceModel()->roleNames().keys();
+    for (int role : roles)
     {
-        if (proxyIndex.value().contains(it.key()))
+        if (proxyIndex.value().contains(role))
             continue;
 
-        proxyIndex.value()[it.key()] = it.value();
+        proxyIndex.value()[role] = q.sourceModel()->data(sourceIndex, role);
     }
 
     if (proxyIndex.key().isValid())

@@ -18,13 +18,14 @@ class TestSourceModel : public QAbstractListModel
 {
 
 public:
-    explicit TestSourceModel(QList<QPair<QString, QVariantList>> data)
-        : m_data(std::move(data))
+    explicit TestSourceModel(QList<QPair<QString, QVariantList>> data,
+                             int firstRole = 0)
+        : m_data(std::move(data)), m_firstRole(firstRole)
     {
         m_roles.reserve(m_data.size());
 
         for (auto i = 0; i < m_data.size(); i++)
-            m_roles.insert(i, m_data.at(i).first.toUtf8());
+            m_roles.insert(m_firstRole + i, m_data.at(i).first.toUtf8());
     }
 
     int rowCount(const QModelIndex& parent) const override
@@ -38,6 +39,8 @@ public:
 
     QVariant data(const QModelIndex& index, int role) const override
     {
+        role -= m_firstRole;
+
         if (!index.isValid() || role < 0 || role >= m_data.size())
             return {};
 
@@ -157,6 +160,7 @@ public:
 private:
     QList<QPair<QString, QVariantList>> m_data;
     QHash<int, QByteArray> m_roles;
+    int m_firstRole = 0;
 };
 
 } // anonymous namespace
@@ -620,6 +624,52 @@ private slots:
         QCOMPARE(modelResetSpy.count(), 0);
         QCOMPARE(dataChangedSpy.count(), 0);
         QCOMPARE(rowsInsertedSpy.count(), 0);
+    }
+
+    void allRolesAreKeptAfterSourceModelRemove_data()
+    {
+        QTest::addColumn<int>("firstRole");
+        QTest::addColumn<bool>("reset");
+
+        // roles used by most of models, not covered by default itemData()
+        const int userRole = Qt::UserRole + 1;
+
+        QTest::newRow("removal, roles from 0") << 0 << false;
+        QTest::newRow("removal, user roles") << userRole << false;
+        QTest::newRow("reset, roles from 0") << 0 << true;
+        QTest::newRow("reset, user roles") << userRole << true;
+    }
+
+    void allRolesAreKeptAfterSourceModelRemove()
+    {
+        QFETCH(int, firstRole);
+        QFETCH(bool, reset);
+
+        TestSourceModel sourceModel({
+           { "title", { "Token 1", "Token 2" }},
+           { "communityId", { "community_1", "community_2" }},
+           { "color", { "red", "green" }}
+        }, firstRole);
+
+        WritableProxyModel model;
+        model.setSourceModel(&sourceModel);
+
+        QVERIFY(model.set(1, {{ "title", "Token 2.1" }}));
+
+        if (reset)
+            sourceModel.reset();
+        else
+            sourceModel.remove(0, 2);
+
+        const QVariantMap expected {
+            { "title", "Token 2.1" },
+            { "communityId", "community_2" },
+            { "color", "green" }
+        };
+
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(model.get(0), expected);
+        QCOMPARE(model.getInsertedItems(), QVariantList{ expected });
     }
 
     void updatedDataIsKeptAfterSourceModelResetToEmpty()
