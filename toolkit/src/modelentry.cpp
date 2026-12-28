@@ -189,8 +189,8 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
 
                 if(m_index.data(keyRole) != m_value)
                 {
-                    auto index = findIndexInRange(m_index.row(), m_index.row() + 1);
-                    setIndex(index);
+                    // the key may be present in another row now
+                    resetIndex();
                     return;
                 }
 

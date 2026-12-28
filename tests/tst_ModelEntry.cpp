@@ -29,6 +29,8 @@ class TestModelEntry : public QObject
     QMetaProperty cacheOnRemovalProperty;
     QMetaProperty itemRemovedFromCacheProperty;
 
+    using Ranges = QList<QPair<int, int>>;
+
 private slots:
     void init()
     {
@@ -1207,6 +1209,68 @@ private slots:
 
         QCOMPARE(testObject->item()->value("key"), 1);
         QCOMPARE(testObject->item()->value("color"), "yellow");
+    }
+
+    void keyMovedToOtherRowOnDataChangedTest_data()
+    {
+        QTest::addColumn<QList<int>>("keys");
+        QTest::addColumn<Ranges>("ranges");
+        QTest::addColumn<int>("expectedRow");
+
+        QTest::newRow("single signal, to row before") << QList{3, 2, 1, 4} << Ranges{{0, 3}} << 0;
+        QTest::newRow("single signal, to row after") << QList{1, 2, 4, 3} << Ranges{{2, 3}} << 3;
+        QTest::newRow("gained first, then lost") << QList{3, 2, 1, 4} << Ranges{{0, 0}, {2, 2}} << 0;
+        QTest::newRow("lost first, then gained") << QList{3, 2, 1, 4} << Ranges{{2, 2}, {0, 0}} << 0;
+        QTest::newRow("lost") << QList{1, 2, 5, 4} << Ranges{{0, 3}} << -1;
+    }
+
+    void keyMovedToOtherRowOnDataChangedTest()
+    {
+        QFETCH(QList<int>, keys);
+        QFETCH(const Ranges, ranges);
+        QFETCH(int, expectedRow);
+
+        // values are overwritten in place, with one signal for many rows
+        struct Model : QAbstractListModel
+        {
+            QList<int> keys{1, 2, 3, 4};
+
+            int rowCount(const QModelIndex& parent = {}) const override
+            {
+                return parent.isValid() ? 0 : keys.size();
+            }
+
+            QHash<int, QByteArray> roleNames() const override
+            {
+                return {{0, "key"}, {1, "name"}};
+            }
+
+            QVariant data(const QModelIndex& index, int role) const override
+            {
+                const auto key = keys.at(index.row());
+                return role == 0 ? QVariant(key) : QVariant(QString("name %1").arg(key));
+            }
+        } sourceModel;
+
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 3);
+        QCOMPARE(testObject->row(), 2);
+
+        for (const auto& [first, last] : ranges)
+        {
+            for (int i = first; i <= last; i++)
+                sourceModel.keys[i] = keys[i];
+
+            emit sourceModel.dataChanged(sourceModel.index(first), sourceModel.index(last));
+        }
+
+        const bool present = expectedRow != -1;
+
+        QCOMPARE(testObject->row(), expectedRow);
+        QCOMPARE(testObject->available(), present);
+        QCOMPARE(testObject->item()->value("key"), present ? QVariant(3) : QVariant());
+        QCOMPARE(testObject->item()->value("name"), present ? QVariant("name 3") : QVariant());
     }
 
     void sourceModelLayoutChangedTest()
