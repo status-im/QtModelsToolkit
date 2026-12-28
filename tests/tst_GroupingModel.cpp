@@ -34,6 +34,29 @@ class TestGroupingModel: public QObject
         return keys.first();
     }
 
+    // content of groups, e.g. {"a1,a2", "b1"}, "subname" role is used
+    QStringList groups(const GroupingModel& model) const
+    {
+        const auto subnameRole = roleForName(model.roleNames(), "subname");
+        const auto submodelRole = roleForName(model.roleNames(), "submodel");
+
+        QStringList groups;
+
+        for (int i = 0; i < model.rowCount(); i++) {
+            const auto submodel = model.index(i, 0).data(submodelRole)
+                    .value<QAbstractItemModel*>();
+
+            QStringList group;
+
+            for (int j = 0; submodel && j < submodel->rowCount(); j++)
+                group << submodel->index(j, 0).data(subnameRole).toString();
+
+            groups << group.join(",");
+        }
+
+        return groups;
+    }
+
     static constexpr QModelIndex InvalidIdx{};
 
 private slots:
@@ -2654,6 +2677,78 @@ private slots:
         });
 
         QCOMPARE(model.rowCount(), 2);
+    }
+
+    void sourceMoveTest_data()
+    {
+        QTest::addColumn<int>("from");
+        QTest::addColumn<int>("to");
+        QTest::addColumn<int>("count");
+        QTest::addColumn<QStringList>("expected");
+
+        // source: a1, a2, b1, c1, c2
+        QTest::newRow("within group")
+                << 0 << 1 << 1 << QStringList{ "a2,a1", "b1", "c1,c2" };
+        QTest::newRow("whole group")
+                << 0 << 3 << 2 << QStringList{ "b1", "c1,c2", "a1,a2" };
+        QTest::newRow("splitting group")
+                << 4 << 0 << 1 << QStringList{ "c2", "a1,a2", "b1", "c1" };
+        QTest::newRow("into the middle of a group")
+                << 2 << 1 << 1 << QStringList{ "a1", "b1", "a2", "c1,c2" };
+    }
+
+    void sourceMoveTest()
+    {
+        QFETCH(int, from);
+        QFETCH(int, to);
+        QFETCH(int, count);
+        QFETCH(QStringList, expected);
+
+        QQmlEngine engine;
+
+        ListModelWrapper sourceModel(engine, R"([
+            { "name": "A", "subname": "a1" },
+            { "name": "A", "subname": "a2" },
+            { "name": "B", "subname": "b1" },
+            { "name": "C", "subname": "c1" },
+            { "name": "C", "subname": "c2" }
+        ])");
+
+        GroupingModel model;
+        model.setGroupingRoleName("name");
+        model.setSourceModel(sourceModel);
+
+        ModelSignalsSpy signalsSpy(&model);
+        sourceModel.move(from, to, count);
+
+        QCOMPARE(groups(model), expected);
+        QCOMPARE(signalsSpy.count(), 2);
+        QCOMPARE(signalsSpy.modelAboutToBeResetSpy.count(), 1);
+        QCOMPARE(signalsSpy.modelResetSpy.count(), 1);
+
+        // following changes are handled properly
+        sourceModel.move(to, from, count);
+        sourceModel.remove(2);
+        QCOMPARE(groups(model), QStringList({ "a1,a2", "c1,c2" }));
+    }
+
+    void sourceMoveMergingGroupsTest()
+    {
+        QQmlEngine engine;
+
+        ListModelWrapper sourceModel(engine, R"([
+            { "name": "A", "subname": "a1" },
+            { "name": "B", "subname": "b1" },
+            { "name": "A", "subname": "a2" }
+        ])");
+
+        GroupingModel model;
+        model.setGroupingRoleName("name");
+        model.setSourceModel(sourceModel);
+        QCOMPARE(groups(model), QStringList({ "a1", "b1", "a2" }));
+
+        sourceModel.move(1, 2);
+        QCOMPARE(groups(model), QStringList({ "a1,a2", "b1" }));
     }
 
     void unknownGroupingRoleTest_data()

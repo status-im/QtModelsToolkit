@@ -17,6 +17,8 @@
     \l submodelRoleName. Only the first row from the group remains in the
     top-level model (with additional role holding the grouped submodel).
 
+    When rows of the source model are moved, the proxy is reset.
+
     When the source model is destroyed, the proxy is reset asynchronously,
     after returning to the event loop. Until then the rows are exposed as
     empty ones.
@@ -720,6 +722,14 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
 
         emit this->dataChanged(this->index(destFirst), this->index(destLast),
                                rolesAligned);
+    });
+
+    connect(model, &QAbstractItemModel::rowsAboutToBeMoved, this, [this] {
+        this->beginResetModel();
+    });
+
+    connect(model, &QAbstractItemModel::rowsMoved, this, [this] {
+        this->endResetModel();
     });
 
     connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this] {
