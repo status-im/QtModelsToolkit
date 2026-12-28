@@ -284,8 +284,15 @@ void WritableProxyModelPrivate::moveFromCacheToInserted(const QModelIndex& sourc
     if (!q.sourceModel() || syncedRemovals)
         return;
     
+    const auto editedValues = cache.take(sourceIndex);
+    const auto keptIndex = q.mapFromSource(sourceIndex);
+
+    //User updated this row, but removed it later
+    if (!keptIndex.isValid())
+        return;
+
     //User updated this row. Move it in inserted rows. We shouldn't delete it
-    auto proxyIndex = insertedRows.insert(q.mapFromSource(sourceIndex), cache.take(sourceIndex));
+    auto proxyIndex = insertedRows.insert(keptIndex, editedValues);
     // syncedRemovalsInitialized cannot be changed after this point
     syncedRemovalsInitialized = true;
 
@@ -299,8 +306,7 @@ void WritableProxyModelPrivate::moveFromCacheToInserted(const QModelIndex& sourc
         proxyIndex.value()[role] = q.sourceModel()->data(sourceIndex, role);
     }
 
-    if (proxyIndex.key().isValid())
-        proxyToSourceRowMapping[proxyIndex.key().row()] = -1;
+    proxyToSourceRowMapping[keptIndex.row()] = -1;
 }
 
 void WritableProxyModelPrivate::checkForDirtyRemoval(const QModelIndex& sourceIndex, const QVector<int>& roles)

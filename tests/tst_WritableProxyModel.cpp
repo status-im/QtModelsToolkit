@@ -672,6 +672,45 @@ private slots:
         QCOMPARE(model.getInsertedItems(), QVariantList{ expected });
     }
 
+    void updatedAndRemovedRowIsNotRestored_data()
+    {
+        QTest::addColumn<bool>("reset");
+
+        QTest::newRow("removal") << false;
+        QTest::newRow("reset") << true;
+    }
+
+    void updatedAndRemovedRowIsNotRestored()
+    {
+        QFETCH(bool, reset);
+
+        TestSourceModel sourceModel({
+           { "title", { "Token 1", "Token 2", "Token 3" }},
+           { "communityId", { "community_1", "community_2", "community_3" }}
+        });
+
+        WritableProxyModel model;
+        model.setSourceModel(&sourceModel);
+
+        // row edited and then removed in the proxy
+        QVERIFY(model.setData(model.index(1, 0), "Token 2.1", 0));
+        QVERIFY(model.remove(1));
+        QCOMPARE(model.rowCount(), 2);
+
+        if (reset) {
+            sourceModel.reset();
+            QCOMPARE(model.rowCount(), 0);
+        } else {
+            sourceModel.remove(1);
+            QCOMPARE(model.rowCount(), 2);
+            QCOMPARE(model.index(0, 0).data(0), "Token 1");
+            QCOMPARE(model.index(1, 0).data(0), "Token 3");
+        }
+
+        QCOMPARE(model.getInsertedItems(), QVariantList{});
+        QCOMPARE(model.dirty(), false);
+    }
+
     void updatedDataIsKeptAfterSourceModelResetToEmpty()
     {
         WritableProxyModel model;
