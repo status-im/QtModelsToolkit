@@ -1273,6 +1273,53 @@ private slots:
         QCOMPARE(testObject->item()->value("name"), present ? QVariant("name 3") : QVariant());
     }
 
+    void unrelatedChangesDontReadSourceTest()
+    {
+        struct Model : TestModel
+        {
+            using TestModel::TestModel;
+            mutable int dataCalls = 0;
+            mutable int roleNamesCalls = 0;
+
+            QVariant data(const QModelIndex& index, int role) const override
+            {
+                dataCalls++;
+                return TestModel::data(index, role);
+            }
+
+            QHash<int, QByteArray> roleNames() const override
+            {
+                roleNamesCalls++;
+                return TestModel::roleNames();
+            }
+        } sourceModel({{"key", {1, 2, 3, 4}}, {"color", {"red", "blue", "green", "white"}}});
+
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 2);
+        QCOMPARE(testObject->row(), 1);
+
+        // change of other row
+        sourceModel.dataCalls = 0;
+        sourceModel.roleNamesCalls = 0;
+        emit sourceModel.dataChanged(sourceModel.index(2), sourceModel.index(3));
+        emit sourceModel.dataChanged(sourceModel.index(0), sourceModel.index(0));
+        QCOMPARE(sourceModel.dataCalls, 0);
+        QCOMPARE(sourceModel.roleNamesCalls, 0);
+
+        // only the inserted row is checked if the item is not present
+        testObject->setProperty("value", 10);
+        QCOMPARE(testObject->available(), false);
+
+        sourceModel.dataCalls = 0;
+        sourceModel.insert(2, {5, "black"});
+        QCOMPARE(sourceModel.dataCalls, 1);
+
+        sourceModel.insert(2, {10, "yellow"});
+        QCOMPARE(testObject->row(), 2);
+        QCOMPARE(testObject->item()->value("color"), "yellow");
+    }
+
     void sourceModelLayoutChangedTest()
     {
         TestModel sourceModel({{"key", {1, 2, 3}}, {"color", {"red", "blue", "green"}}});

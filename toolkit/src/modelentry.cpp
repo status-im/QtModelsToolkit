@@ -140,11 +140,12 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
 
     connect(m_sourceModel, &QAbstractItemModel::modelAboutToBeReset, this, &ModelEntry::onModelAboutToBeReset);
     connect(m_sourceModel, &QAbstractItemModel::modelReset, this, &ModelEntry::findOrDropItem);
-    connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this, [this]() {
+    connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
+            [this](const QModelIndex& /*parent*/, int first, int last) {
         if(m_index.isValid())
             setRow(m_index.row());
         else
-            resetIndex();
+            setIndex(findIndexInRange(first, last + 1));
     });
     connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this, [this]() { setRow(m_index.row()); });
     connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this, [this]() {
@@ -181,6 +182,10 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
             this,
             [this](const QModelIndex& topLeft, const QModelIndex& bottomRight, const auto& roles) {
 
+                // the tracked row is not affected
+                if(m_index.isValid() && (m_index.row() < topLeft.row() || m_index.row() > bottomRight.row()))
+                    return;
+
                 auto keysForRole = m_sourceModel->roleNames().keys(m_key.toUtf8());
 
                 if (keysForRole.isEmpty())
@@ -205,10 +210,7 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
                     return;
                 }
 
-                if(topLeft.row() <= m_index.row() && m_index.row() <= bottomRight.row())
-                {
-                    updateItem(roles);
-                }
+                updateItem(roles);
             });
     connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this, [this]() {
         // Some models, e.g. SortFilterProxyModel, add or remove rows this way
@@ -376,11 +378,12 @@ QStringList ModelEntry::fillItem(const QVector<int>& roles)
     if(!m_index.isValid() || !m_sourceModel) return {};
 
     QStringList filledRoles;
-    const auto& rolesRef = roles.isEmpty() ? m_sourceModel->roleNames().keys().toVector() : roles;
+    const auto roleNames = m_sourceModel->roleNames();
+    const auto& rolesRef = roles.isEmpty() ? roleNames.keys().toVector() : roles;
 
     for(auto role : rolesRef)
     {
-        auto roleName = m_sourceModel->roleNames().value(role);
+        auto roleName = roleNames.value(role);
         auto roleValue = m_index.data(role);
 
         if(roleValue == m_item->value(roleName)) continue;
