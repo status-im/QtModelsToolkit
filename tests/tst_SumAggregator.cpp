@@ -8,6 +8,42 @@
 
 using namespace qtmt;
 
+namespace {
+
+// Notifies about changes without specifying roles
+class NoRolesModel : public QAbstractListModel {
+
+public:
+    explicit NoRolesModel(QList<double> values) : m_values(std::move(values)) {}
+
+    int rowCount(const QModelIndex& parent = {}) const override
+    {
+        return parent.isValid() ? 0 : m_values.size();
+    }
+
+    QHash<int, QByteArray> roleNames() const override
+    {
+        return {{ Qt::UserRole, "balance" }};
+    }
+
+    QVariant data(const QModelIndex& index, int role) const override
+    {
+        return role == Qt::UserRole ? m_values.at(index.row()) : QVariant();
+    }
+
+    void setValues(QList<double> values)
+    {
+        Q_ASSERT(values.size() == m_values.size());
+        m_values = std::move(values);
+        emit dataChanged(index(0), index(rowCount() - 1));
+    }
+
+private:
+    QList<double> m_values;
+};
+
+} // anonymous namespace
+
 class TestSumAggregator : public QObject
 {
     Q_OBJECT
@@ -163,6 +199,22 @@ private slots:
         sourceModel.update(2, 0, "52");
         QCOMPARE(valueChangedSpy.count(), valueChangedSpyCount);
         QCOMPARE(aggregator.value().toDouble(), 28.9);
+    }
+
+    void testDataChangedWithEmptyRoles() {
+        SumAggregator aggregator;
+        NoRolesModel sourceModel({ 10, 20 });
+
+        aggregator.setRoleName("balance");
+        aggregator.setModel(&sourceModel);
+        QCOMPARE(aggregator.value().toDouble(), 30);
+
+        QSignalSpy valueChangedSpy(&aggregator, &Aggregator::valueChanged);
+
+        sourceModel.setValues({ 100, 200 });
+
+        QCOMPARE(valueChangedSpy.count(), 1);
+        QCOMPARE(aggregator.value().toDouble(), 300);
     }
 
     void testStringUnsupportedTypeValue() {
