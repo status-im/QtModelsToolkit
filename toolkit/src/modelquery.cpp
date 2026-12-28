@@ -21,7 +21,7 @@ ModelQuery::ModelQuery(QObject* parent)
 /*!
     \qmlmethod bool ModelQuery::isModel(var obj)
 
-    Return true if obj is a model based on \c QAbstractItemModel.
+    Returns true if \a obj is a model based on \c QAbstractItemModel.
 */
 bool ModelQuery::isModel(const QVariant &obj) const
 {
@@ -34,7 +34,8 @@ bool ModelQuery::isModel(const QVariant &obj) const
 /*!
     \qmlmethod list<string> ModelQuery::roleNames(var model)
 
-    Return role names a string list for given \a model.
+    Returns role names of given \a model as a list of strings, in no particular
+    order.
 */
 QStringList ModelQuery::roleNames(QAbstractItemModel *model) const
 {
@@ -48,7 +49,8 @@ QStringList ModelQuery::roleNames(QAbstractItemModel *model) const
 /*!
     \qmlmethod int ModelQuery::roleByName(var model, string roleName)
 
-    Returns value of the role for given \a model and \a roleName.
+    Returns number of the role named \a roleName in given \a model or -1 if there
+    is no such role.
 */
 int ModelQuery::roleByName(QAbstractItemModel* model,
                            const QString &roleName) const
@@ -61,9 +63,12 @@ int ModelQuery::roleByName(QAbstractItemModel* model,
 
 
 /*!
-    \qmlmethod object ModelQuery::get(var model, string roleName)
+    \qmlmethod object ModelQuery::get(var model, int row)
 
     Returns values (map role name -> value) for given \a row from a \a model.
+
+    When only some of the roles are needed, it's faster to fetch them one by one,
+    giving the role name.
 */
 QVariantMap ModelQuery::get(QAbstractItemModel *model, int row) const
 {
@@ -82,7 +87,7 @@ QVariantMap ModelQuery::get(QAbstractItemModel *model, int row) const
 }
 
 /*!
-    \qmlmethod object ModelQuery::get(var model, string roleName)
+    \qmlmethod var ModelQuery::get(var model, int row, string roleName)
 
     Returns value for given \a row and \a roleName from a \a model.
 */
@@ -119,12 +124,15 @@ QVariant ModelQuery::get(QAbstractItemModel *model,
 /*!
     \qmlmethod int ModelQuery::indexOf(var model, string roleName, var value)
 
-    Returns the index of given value of given value in the model using
-    QAbstractItemModel::match method with \c Qt::MatchExactly flag.
+    Returns the index of the first row of \a model with given \a value of the role
+    \a roleName or -1 if there is no such row. It uses QAbstractItemModel::match
+    method with \c Qt::MatchExactly flag.
 
     \note \c QAbstractItemModel::match with \c Qt::MatchExactly flag performs
-    \c{QVariant}-based matching internally. It means that types are not compared
-    and e.g. 4 (int) compared to string "4" will give a positive result.
+    \c{QVariant}-based matching internally. It means that numbers, booleans and
+    strings are converted when compared and e.g. 4 (int) compared to string "4"
+    will give a positive result. Values of other different types, e.g. url and
+    string, are never equal.
 */
 int ModelQuery::indexOf(QAbstractItemModel* model,
                         const QString& roleName, const QVariant& value) const
@@ -144,9 +152,9 @@ int ModelQuery::indexOf(QAbstractItemModel* model,
 }
 
 /*!
-    \qmlmethod int ModelQuery::indexOf(var model, int row)
+    \qmlmethod var ModelQuery::persistentIndex(var model, int row)
 
-    Returns \c QPersistentModelIndex for a given \a row.
+    Returns \c QPersistentModelIndex for a given \a row of a \a model.
 */
 QPersistentModelIndex ModelQuery::persistentIndex(QAbstractItemModel* model,
                                                   int row)
@@ -157,7 +165,7 @@ QPersistentModelIndex ModelQuery::persistentIndex(QAbstractItemModel* model,
 }
 
 /*!
-    \qmlmethod int ModelQuery::contains(var model, string roleName, var value, int mode)
+    \qmlmethod bool ModelQuery::contains(var model, string roleName, var value, int mode)
 
     Checks if \a model contains given \a value for a \a roleName.
 
