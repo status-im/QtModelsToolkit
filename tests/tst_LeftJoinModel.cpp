@@ -2363,6 +2363,144 @@ private slots:
         source.remove(0);
         QCOMPARE(warnings, 1);
     }
+
+    void leftModelDestroyed()
+    {
+        auto leftModel = std::make_unique<TestModel>(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2 }}, { "title", { "t1", "t2" }}
+        });
+        TestModel rightModel({{ "id", { 1, 2 }}, { "name", { "n1", "n2" }}});
+
+        LeftJoinModel model;
+        model.setLeftModel(leftModel.get());
+        model.setRightModel(&rightModel);
+        model.setJoinRole("id");
+        QCOMPARE(model.rowCount(), 2);
+
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy leftModelChangedSpy(&model, &LeftJoinModel::leftModelChanged);
+
+        leftModel.reset();
+
+        // other users of the source model may be not notified yet
+        QCOMPARE(resetSpy.count(), 0);
+
+        QCoreApplication::processEvents();
+
+        QCOMPARE(resetSpy.count(), 1);
+        QCOMPARE(leftModelChangedSpy.count(), 1);
+        QCOMPARE(model.leftModel(), nullptr);
+        QCOMPARE(model.rowCount(), 0);
+
+        TestModel leftModel2({{ "id", { 2 }}, { "title", { "t3" }}});
+        model.setLeftModel(&leftModel2);
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(model.index(0).data(model.roleNames().key("name")), "n2");
+    }
+
+    void rightModelDestroyed()
+    {
+        TestModel leftModel({{ "id", { 1, 2 }}, { "title", { "t1", "t2" }}});
+        auto rightModel = std::make_unique<TestModel>(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2 }}, { "name", { "n1", "n2" }}
+        });
+
+        LeftJoinModel model;
+        model.setLeftModel(&leftModel);
+        model.setRightModel(rightModel.get());
+        model.setJoinRole("id");
+
+        const auto nameRole = model.roleNames().key("name");
+        QCOMPARE(model.index(1).data(nameRole), "n2");
+
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy dataChangedSpy(&model, &QAbstractItemModel::dataChanged);
+        QSignalSpy rightModelChangedSpy(&model, &LeftJoinModel::rightModelChanged);
+
+        rightModel.reset();
+        QCOMPARE(dataChangedSpy.count(), 0);
+
+        QCoreApplication::processEvents();
+
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(rightModelChangedSpy.count(), 1);
+        QCOMPARE(dataChangedSpy.count(), 1);
+        QCOMPARE(dataChangedSpy.at(0).at(0).toModelIndex(), model.index(0));
+        QCOMPARE(dataChangedSpy.at(0).at(1).toModelIndex(), model.index(1));
+        QCOMPARE(dataChangedSpy.at(0).at(2).value<QVector<int>>(), { nameRole });
+
+        QCOMPARE(model.rightModel(), nullptr);
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.index(1).data(nameRole), {});
+
+        // the model set later is tracked in the same way
+        auto rightModel2 = std::make_unique<TestModel>(QList<QPair<QString, QVariantList>> {
+            { "id", { 2 }}, { "name", { "n3" }}
+        });
+        model.setRightModel(rightModel2.get());
+        QCOMPARE(model.index(1).data(nameRole), "n3");
+
+        dataChangedSpy.clear();
+        rightModel2.reset();
+        QCoreApplication::processEvents();
+        QCOMPARE(dataChangedSpy.count(), 1);
+    }
+
+    void modelsDestroyedBeforeInitialization()
+    {
+        auto leftModel = std::make_unique<TestModel>(QList<QString>{ "id" });
+        auto rightModel = std::make_unique<TestModel>(QList<QString>{ "id" });
+
+        LeftJoinModel model;
+        model.setLeftModel(leftModel.get());
+        model.setRightModel(rightModel.get());
+
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy leftModelChangedSpy(&model, &LeftJoinModel::leftModelChanged);
+        QSignalSpy rightModelChangedSpy(&model, &LeftJoinModel::rightModelChanged);
+
+        leftModel.reset();
+        rightModel.reset();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(leftModelChangedSpy.count(), 1);
+        QCOMPARE(rightModelChangedSpy.count(), 1);
+    }
+
+    void modelsDestroyedAndReplaced()
+    {
+        const QList<QPair<QString, QVariantList>> leftData {
+            { "id", { 1, 2 }}, { "title", { "t1", "t2" }}
+        };
+        const QList<QPair<QString, QVariantList>> rightData {
+            { "id", { 1, 2 }}, { "name", { "n1", "n2" }}
+        };
+
+        auto leftModel = std::make_unique<TestModel>(leftData);
+        auto rightModel = std::make_unique<TestModel>(rightData);
+        TestModel leftModel2(leftData);
+        TestModel rightModel2(rightData);
+
+        LeftJoinModel model;
+        model.setLeftModel(leftModel.get());
+        model.setRightModel(rightModel.get());
+        model.setJoinRole("id");
+
+        leftModel.reset();
+        rightModel.reset();
+        model.setLeftModel(&leftModel2);
+        model.setRightModel(&rightModel2);
+
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        QSignalSpy dataChangedSpy(&model, &QAbstractItemModel::dataChanged);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(dataChangedSpy.count(), 0);
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.index(1).data(model.roleNames().key("name")), "n2");
+    }
 };
 
 QTEST_MAIN(TestLeftJoinModel)

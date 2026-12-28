@@ -58,6 +58,9 @@ qsizetype symmetricDifferenceSize(const QSet<QString>& a, const QSet<QString>& b
         keys: channelMemberKeys
     }
     \endqml
+
+    When the source model is destroyed, the proxy is reset asynchronously, after
+    returning to the event loop.
 */
 KeySetFilterModel::KeySetFilterModel(QObject* parent)
     : QSortFilterProxyModel{parent}
@@ -210,6 +213,17 @@ void KeySetFilterModel::connectSourceModel(QAbstractItemModel* model)
     // only dataChanged.
     m_sourceConnections << connect(model, &QAbstractItemModel::dataChanged,
                                    this, invalidateMissingKeyRole);
+
+    // Other users of that model may not know yet that it's destroyed, notifying
+    // immediately may lead to accessing it via them.
+    m_sourceConnections << connect(model, &QObject::destroyed, this, [this] {
+        // replaced in the meantime
+        if (sourceModel() != nullptr)
+            return;
+
+        beginResetModel();
+        endResetModel();
+    }, Qt::QueuedConnection);
 }
 
 void KeySetFilterModel::beginKeysFilterChange()

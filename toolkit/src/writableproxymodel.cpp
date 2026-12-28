@@ -37,6 +37,9 @@ namespace qtmt {
         \li only 1 column (no grid models)
         \li no parent index (no tree models)
     \endlist
+
+    When the source model is destroyed, the proxy is reset asynchronously, after
+    returning to the event loop. Changes made in the proxy are discarded then.
 */
 
 namespace {
@@ -827,6 +830,20 @@ void WritableProxyModel::setSourceModel(QAbstractItemModel* sourceModel)
     connect(sourceModel, &QAbstractItemModel::rowsMoved, this, &WritableProxyModel::onRowsMoved);
     connect(sourceModel, &QAbstractItemModel::layoutAboutToBeChanged, this, &WritableProxyModel::onLayoutAboutToBeChanged);
     connect(sourceModel, &QAbstractItemModel::layoutChanged, this, &WritableProxyModel::onLayoutChanged);
+
+    // Other users of that model may not know yet that it's destroyed, notifying
+    // immediately may lead to accessing it via them.
+    connect(sourceModel, &QObject::destroyed, this, [this] {
+        // replaced in the meantime
+        if (this->sourceModel() != nullptr)
+            return;
+
+        beginResetModel();
+        d->clear();
+        d->knownRoles.clear();
+        setDirty(false);
+        endResetModel();
+    }, Qt::QueuedConnection);
 
     endResetModel();
 }

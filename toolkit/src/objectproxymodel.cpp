@@ -146,7 +146,8 @@ private:
         \li balancesCount - row count of the submodel
     \endlist
 
-
+    When the source model is destroyed, the proxy is reset asynchronously, after
+    returning to the event loop.
 */
 ObjectProxyModel::ObjectProxyModel(QObject* parent)
     : QIdentityProxyModel{parent}
@@ -239,6 +240,17 @@ void ObjectProxyModel::setSourceModel(QAbstractItemModel* model)
             }
         }
     });
+
+    // Other users of that model may not know yet that it's destroyed, notifying
+    // immediately may lead to accessing it via them.
+    connect(model, &QObject::destroyed, this, [this] {
+        // replaced in the meantime
+        if (sourceModel() != nullptr)
+            return;
+
+        beginResetModel();
+        endResetModel();
+    }, Qt::QueuedConnection);
 
     // Workaround for QTBUG-57971
     if (model->roleNames().isEmpty())

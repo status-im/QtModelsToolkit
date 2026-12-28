@@ -10,6 +10,9 @@ namespace qtmt {
     \inqmlmodule QtModelsToolkit
     \ingroup ProxyModels
     \brief Proxy model presenting rows of the source model in reverse order.
+
+    When the source model is destroyed, the proxy is reset asynchronously, after
+    returning to the event loop.
 */
 ReverseProxyModel::ReverseProxyModel(QObject* parent)
     : QAbstractProxyModel{parent}
@@ -142,6 +145,17 @@ void ReverseProxyModel::connectSourceModel(QAbstractItemModel* model)
 
     connect(model, &QAbstractItemModel::layoutChanged, this,
             &ReverseProxyModel::onLayoutChanged);
+
+    // Other users of that model may not know yet that it's destroyed, notifying
+    // immediately may lead to accessing it via them.
+    connect(model, &QObject::destroyed, this, [this] {
+        // replaced in the meantime
+        if (sourceModel() != nullptr)
+            return;
+
+        beginResetModel();
+        endResetModel();
+    }, Qt::QueuedConnection);
 }
 
 int ReverseProxyModel::sourceRowCount() const

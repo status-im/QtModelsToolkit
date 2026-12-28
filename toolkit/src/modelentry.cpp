@@ -39,7 +39,9 @@ QQmlPropertyMap* ModelEntry::item() const
 /*!
     \qmlproperty any ModelEntry::sourceModel
 
-    The source model to get the item from.
+    The source model to get the item from. When the model is destroyed, the
+    property is set to null and the item is cleared, even if it's cached. It
+    happens asynchronously, after returning to the event loop.
 */
 QAbstractItemModel* ModelEntry::sourceModel() const
 {
@@ -219,6 +221,7 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
         else
             findOrDropItem();
     });
+    connect(m_sourceModel, &QObject::destroyed, this, &ModelEntry::onSourceModelDestroyed, Qt::QueuedConnection);
 
     emit sourceModelChanged();
 }
@@ -466,6 +469,19 @@ void ModelEntry::findOrDropItem()
 
     m_snapshots.clear();
     m_snapshotsOwner.reset();
+}
+
+// Called via queued connection. Other users of that model may not know yet that
+// it's destroyed, notifying immediately may lead to accessing it via them.
+void ModelEntry::onSourceModelDestroyed()
+{
+    // replaced in the meantime
+    if(m_sourceModel) return;
+
+    resetCachedItem();
+    findOrDropItem();
+
+    emit sourceModelChanged();
 }
 
 void ModelEntry::takeSnapshots()

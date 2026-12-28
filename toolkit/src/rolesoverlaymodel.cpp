@@ -35,6 +35,9 @@ namespace qtmt {
     Compared to \l WritableProxyModel, which tracks edits of rows (dirty
     state, inserted and removed rows), values here are bound to the key,
     so they don't depend on the identity of source rows across resets.
+
+    When the source model is destroyed, the proxy is reset asynchronously, after
+    returning to the event loop.
 */
 RolesOverlayModel::RolesOverlayModel(QObject* parent)
     : QIdentityProxyModel{parent}
@@ -243,6 +246,18 @@ void RolesOverlayModel::setSourceModel(QAbstractItemModel* model)
                 this, &RolesOverlayModel::pruneToPresentKeys);
         connect(model, &QAbstractItemModel::layoutChanged,
                 this, &RolesOverlayModel::pruneToPresentKeys);
+
+        // Other users of that model may not know yet that it's destroyed, notifying
+        // immediately may lead to accessing it via them.
+        connect(model, &QObject::destroyed, this, [this] {
+            // replaced in the meantime
+            if (sourceModel() != nullptr)
+                return;
+
+            beginResetModel();
+            m_values.clear();
+            endResetModel();
+        }, Qt::QueuedConnection);
 
         // Workaround for QTBUG-57971, roles may be known only after the first
         // insertion

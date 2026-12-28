@@ -12,6 +12,7 @@
 #include <QQmlEngine>
 #include <QSignalSpy>
 #include <QTest>
+#include <memory>
 
 using namespace qtmt;
 
@@ -2052,6 +2053,72 @@ private slots:
         QCOMPARE(testObject->available(), false);
         QCOMPARE(testObject->itemRemovedFromModel(), false);
         QVERIFY(testObject->item()->isEmpty());
+    }
+
+    void sourceModelDestroyedTest_data()
+    {
+        QTest::addColumn<bool>("cached");
+
+        QTest::newRow("present") << false;
+        QTest::newRow("cached") << true;
+    }
+
+    void sourceModelDestroyedTest()
+    {
+        QFETCH(bool, cached);
+
+        auto sourceModel = std::make_unique<TestModel>(QList<QPair<QString, QVariantList>> {
+            {"key", {1, 2}}, {"color", {"red", "blue"}}});
+
+        testObject->setProperty("cacheOnRemoval", cached);
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(sourceModel.get()));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 2);
+
+        if (cached)
+            sourceModel->remove(1);
+
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->itemRemovedFromModel(), cached);
+
+        QSignalSpy sourceModelChangedSpy(testObject, &ModelEntry::sourceModelChanged);
+        QSignalSpy itemChangedSpy(testObject, &ModelEntry::itemChanged);
+
+        sourceModel.reset();
+
+        // other users of the source model may be not notified yet
+        QCOMPARE(sourceModelChangedSpy.count(), 0);
+
+        QCoreApplication::processEvents();
+
+        QCOMPARE(sourceModelChangedSpy.count(), 1);
+        QCOMPARE(itemChangedSpy.count(), 1);
+        QCOMPARE(testObject->sourceModel(), nullptr);
+        QCOMPARE(testObject->available(), false);
+        QCOMPARE(testObject->itemRemovedFromModel(), false);
+        QCOMPARE(testObject->row(), -1);
+        QCOMPARE(testObject->item()->value("color"), {});
+    }
+
+    void sourceModelDestroyedAndReplacedTest()
+    {
+        const QList<QPair<QString, QVariantList>> data {{"key", {1, 2}}, {"color", {"red", "blue"}}};
+        auto sourceModel = std::make_unique<TestModel>(data);
+        TestModel sourceModel2(data);
+
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(sourceModel.get()));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 2);
+
+        sourceModel.reset();
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel2));
+
+        QSignalSpy sourceModelChangedSpy(testObject, &ModelEntry::sourceModelChanged);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(sourceModelChangedSpy.count(), 0);
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->item()->value("color"), "blue");
     }
 };
 

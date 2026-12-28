@@ -275,6 +275,14 @@ void LeftJoinModel::connectInitializationSignals()
         connect(model, &QAbstractItemModel::rowsMoved, this, tryInitialize);
         connect(model, &QAbstractItemModel::layoutChanged, this, tryInitialize);
     }
+
+    if (m_leftModel)
+        connect(m_leftModel, &QObject::destroyed, this,
+                &LeftJoinModel::onLeftModelDestroyed, Qt::QueuedConnection);
+
+    if (m_rightModel)
+        connect(m_rightModel, &QObject::destroyed, this,
+                &LeftJoinModel::onRightModelDestroyed, Qt::QueuedConnection);
 }
 
 /*
@@ -402,6 +410,9 @@ void LeftJoinModel::connectLeftModelSignals()
 
     connect(m_leftModel, &QAbstractItemModel::modelReset, this,
             &LeftJoinModel::onSourceModelReset);
+
+    connect(m_leftModel, &QObject::destroyed, this,
+            &LeftJoinModel::onLeftModelDestroyed, Qt::QueuedConnection);
 }
 
 void LeftJoinModel::connectRightModelSignals()
@@ -473,6 +484,9 @@ void LeftJoinModel::connectRightModelSignals()
 
     connect(m_rightModel, &QAbstractItemModel::modelReset, this,
             &LeftJoinModel::onSourceModelReset);
+
+    connect(m_rightModel, &QObject::destroyed, this,
+            &LeftJoinModel::onRightModelDestroyed, Qt::QueuedConnection);
 }
 
 void LeftJoinModel::onSourceModelReset()
@@ -508,6 +522,32 @@ bool LeftJoinModel::hasLeftModelRoles() const
         roleNames.remove(role);
 
     return roleNames == m_leftModel->roleNames();
+}
+
+/*
+    Called via queued connections. Other users of the destroyed model may not
+    know yet that it's destroyed, notifying immediately may lead to accessing it
+    via them.
+*/
+void LeftJoinModel::onLeftModelDestroyed()
+{
+    // replaced in the meantime
+    if (m_leftModel)
+        return;
+
+    replaceSourceModel(m_leftModel, nullptr, &LeftJoinModel::leftModelChanged);
+}
+
+void LeftJoinModel::onRightModelDestroyed()
+{
+    // replaced in the meantime
+    if (m_rightModel)
+        return;
+
+    clearRightIndex();
+
+    emit rightModelChanged();
+    emitAllRowsChanged(m_joinedRoles);
 }
 
 QVariant LeftJoinModel::data(const QModelIndex& index, int role) const
@@ -739,7 +779,8 @@ void LeftJoinModel::replaceSourceModel(QPointer<QAbstractItemModel>& target,
 
     This property holds the left model used for the join. It's also base model
     because the proxy contains all data from the left model and the same row
-    count.
+    count. When the model is destroyed, the property is set to null and the
+    proxy is reset asynchronously, after returning to the event loop.
 */
 QAbstractItemModel* LeftJoinModel::leftModel() const
 {
@@ -777,7 +818,9 @@ void LeftJoinModel::setRightModel(QAbstractItemModel* model)
     \qmlproperty any LeftJoinModel::rightModel
 
     This property holds the right model used for the join. Only the rows that
-    match the left model are used.
+    match the left model are used. When the model is destroyed, the property is
+    set to null and values of the joined roles become undefined. It's notified
+    asynchronously, after returning to the event loop.
 */
 QAbstractItemModel* LeftJoinModel::rightModel() const
 {
