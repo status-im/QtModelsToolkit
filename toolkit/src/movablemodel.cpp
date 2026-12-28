@@ -346,10 +346,26 @@ void MovableModel::desyncedSourceDataChanged(const QModelIndex& topLeft,
                                      const QModelIndex& bottomRight,
                                      const QVector<int>& roles)
 {
-    Q_UNUSED(topLeft)
-    Q_UNUSED(bottomRight)
+    int first = -1;
+    int last = -1;
 
-    emit dataChanged(index(0), index(rowCount() - 1), roles);
+    for (std::size_t i = 0; i < m_indexes.size(); i++) {
+        const auto sourceRow = m_indexes[i].row();
+
+        if (sourceRow < topLeft.row() || sourceRow > bottomRight.row())
+            continue;
+
+        if (first == -1)
+            first = i;
+
+        last = i;
+    }
+
+    if (first == -1)
+        return;
+
+    // Single range covering all changed rows, which may be scattered
+    emit dataChanged(index(first), index(last), roles);
 }
 
 void MovableModel::sourceRowsInserted(const QModelIndex& parent, int first,

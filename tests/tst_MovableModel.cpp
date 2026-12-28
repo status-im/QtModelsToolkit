@@ -1104,12 +1104,56 @@ private slots:
 
         QCOMPARE(signalsSpy.count(), 1);
         QCOMPARE(signalsSpy.dataChangedSpy.count(), 1);
-        QCOMPARE(signalsSpy.dataChangedSpy.first().at(0), model.index(0));
-        QCOMPARE(signalsSpy.dataChangedSpy.first().at(1), model.index(model.rowCount() - 1));
+        QCOMPARE(signalsSpy.dataChangedSpy.first().at(0), model.index(1));
+        QCOMPARE(signalsSpy.dataChangedSpy.first().at(1), model.index(1));
         QCOMPARE(signalsSpy.dataChangedSpy.first().at(2).value<QVector<int>>(),
                  {subnameRole});
 
         QVERIFY(isSame(&model, expected));
+    }
+
+    void dataChangeRangeWhenDesyncedTest_data()
+    {
+        QTest::addColumn<int>("sourceFirst");
+        QTest::addColumn<int>("sourceLast");
+        QTest::addColumn<int>("expectedFirst");
+        QTest::addColumn<int>("expectedLast");
+
+        // order of the source: a, b, c, d, e, order of the model: b, c, d, a, e
+        QTest::newRow("moved row") << 0 << 0 << 3 << 3;
+        QTest::newRow("adjacent rows") << 1 << 2 << 0 << 1;
+        QTest::newRow("scattered rows") << 0 << 1 << 0 << 3;
+        QTest::newRow("last row") << 4 << 4 << 4 << 4;
+        QTest::newRow("all rows") << 0 << 4 << 0 << 4;
+    }
+
+    void dataChangeRangeWhenDesyncedTest()
+    {
+        QFETCH(int, sourceFirst);
+        QFETCH(int, sourceLast);
+        QFETCH(int, expectedFirst);
+        QFETCH(int, expectedLast);
+
+        LayoutChangingModel sourceModel({"a", "b", "c", "d", "e"});
+
+        MovableModel model;
+        model.setSourceModel(&sourceModel);
+        model.move(0, 3);
+        QCOMPARE(rows(model), QStringList({"b", "c", "d", "a", "e"}));
+
+        ModelSignalsSpy signalsSpy(&model);
+
+        emit sourceModel.dataChanged(sourceModel.index(sourceFirst, 0),
+                                     sourceModel.index(sourceLast, 0),
+                                     {Qt::DisplayRole});
+
+        QCOMPARE(signalsSpy.count(), 1);
+        QCOMPARE(signalsSpy.dataChangedSpy.count(), 1);
+
+        const auto arguments = signalsSpy.dataChangedSpy.first();
+        QCOMPARE(arguments.at(0), model.index(expectedFirst, 0));
+        QCOMPARE(arguments.at(1), model.index(expectedLast, 0));
+        QCOMPARE(arguments.at(2).value<QVector<int>>(), {Qt::DisplayRole});
     }
 
     void orderTest()
