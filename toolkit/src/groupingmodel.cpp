@@ -165,8 +165,9 @@ void GroupingModel::setGroupingRoleName(const QString& groupingRoleName)
 /*!
     \qmlproperty string GroupingModel::groupingRoleName
 
-    This property holds the role name that the sorter is proxy is using group
-    rows of the source model.
+    This property holds the role name that the proxy is using to group rows of
+    the source model. When the source model doesn't provide that role, the proxy
+    has no rows.
 */
 const QString &GroupingModel::groupingRoleName() const
 {
@@ -332,6 +333,11 @@ void GroupingModel::initSubmodelRole()
         m_groupingRole = groupingRole.first();
     else
         m_groupingRole.reset();
+
+    if (!m_groupingRole && m_rolesInitialized && !m_groupingRoleName.isEmpty())
+        qWarning().nospace() << "GroupingModel: grouping role "
+                             << m_groupingRoleName
+                             << " not found in the source model";
 }
 
 void GroupingModel::connectSignals(QAbstractItemModel* model)
@@ -346,6 +352,9 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
             initRoles();
             initSubmodelRole(); // check order
         }
+
+        if (!m_groupingRole)
+            return;
 
         auto insertCount = last - first + 1;
         Q_ASSERT(insertCount > 0);
@@ -535,6 +544,9 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
         Q_ASSERT(first >= 0);
         Q_ASSERT(last >= 0);
 
+        if (!m_groupingRole)
+            return;
+
         int firstSubmodelToBeRemoved = -1;
         int lastSubmodelToBeRemoved = -1;
 
@@ -628,6 +640,9 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
 
     connect(model, &QAbstractItemModel::rowsRemoved, this,
             [this](const QModelIndex &/*parent*/, int first, int last) {
+        if (!m_groupingRole)
+            return;
+
         int newSize = m_entries.size() - (last - first + 1);
         m_entries.clear();
         m_entries.reserve(newSize);
@@ -662,7 +677,7 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
             const QModelIndex& topLeft, const QModelIndex& bottomRight,
             const auto& roles) {
 
-        if (!topLeft.isValid() || !bottomRight.isValid())
+        if (!topLeft.isValid() || !bottomRight.isValid() || !m_groupingRole)
             return;
 
         auto sourceFirst = topLeft.row();

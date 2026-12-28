@@ -2,6 +2,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QQmlEngine>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTest>
 
@@ -114,6 +115,10 @@ private slots:
         {
             GroupingModel model;
             model.setSourceModel(sourceModel);
+
+            QTest::ignoreMessage(QtWarningMsg,
+                                 "GroupingModel: grouping role \"name_\" not "
+                                 "found in the source model");
             model.setGroupingRoleName("name_");
 
             QCOMPARE(model.rowCount(), 0);
@@ -2504,6 +2509,78 @@ private slots:
         QCOMPARE(signalsSpy.count(), 0);
         QCOMPARE(model.sourceModel(), &sourceModel2);
         QCOMPARE(model.rowCount(), 2);
+    }
+
+    void unknownGroupingRoleTest_data()
+    {
+        QTest::addColumn<QString>("roleName");
+
+        QTest::newRow("role not in the source") << "unknown";
+        QTest::newRow("empty role name") << "";
+    }
+
+    void unknownGroupingRoleTest()
+    {
+        QFETCH(QString, roleName);
+
+        QQmlEngine engine;
+
+        ListModelWrapper sourceModel(engine, R"([
+            { "name": "A", "subname": "a1" },
+            { "name": "A", "subname": "a2" },
+            { "name": "B", "subname": "b1" }
+        ])");
+
+        const auto warning = "GroupingModel: grouping role \"unknown\" not "
+                             "found in the source model";
+
+        GroupingModel model;
+        model.setGroupingRoleName(roleName);
+
+        if (!roleName.isEmpty())
+            QTest::ignoreMessage(QtWarningMsg, warning);
+
+        model.setSourceModel(sourceModel);
+        QCOMPARE(model.rowCount(), 0);
+
+        // no groups, changes of the source are ignored
+        QTest::failOnWarning(QRegularExpression(".*"));
+        ModelSignalsSpy signalsSpy(&model);
+
+        sourceModel.insert(1, QJsonObject {{ "name", "A"}, { "subname", "a3" }});
+        sourceModel.append(QJsonArray {
+            QJsonObject {{ "name", "C"}, { "subname", "c1" }}
+        });
+        sourceModel.setProperty(1, "subname", "a3_");
+        sourceModel.remove(1, 2);
+        sourceModel.remove(0);
+
+        QCOMPARE(signalsSpy.count(), 0);
+        QCOMPARE(model.rowCount(), 0);
+    }
+
+    void unknownGroupingRoleLateInitializationTest()
+    {
+        QQmlEngine engine;
+        ListModelWrapper sourceModel(engine);
+
+        // no warning until roles of the source are known
+        QTest::failOnWarning(QRegularExpression(".*"));
+
+        GroupingModel model;
+        model.setGroupingRoleName("unknown");
+        model.setSourceModel(sourceModel);
+
+        // roles appear with the first insertion
+        QTest::ignoreMessage(QtWarningMsg,
+                             "GroupingModel: grouping role \"unknown\" not "
+                             "found in the source model");
+
+        sourceModel.append(QJsonArray {
+            QJsonObject {{ "name", "A"}, { "subname", "a1" }}
+        });
+
+        QCOMPARE(model.rowCount(), 0);
     }
 
     void mapToSourceTest()
