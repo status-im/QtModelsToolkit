@@ -378,6 +378,7 @@ QStringList ModelEntry::fillItem(const QVector<int>& roles)
     if(!m_index.isValid() || !m_sourceModel) return {};
 
     QStringList filledRoles;
+    QVariantHash values;
     const auto roleNames = m_sourceModel->roleNames();
     const auto& rolesRef = roles.isEmpty() ? roleNames.keys().toVector() : roles;
 
@@ -389,8 +390,20 @@ QStringList ModelEntry::fillItem(const QVector<int>& roles)
         if(roleValue == m_item->value(roleName)) continue;
 
         filledRoles.append(roleName);
-        m_item->insert(roleName, roleValue);
+        values.insert(roleName, roleValue);
     }
+
+    // Every new key inserted separately rebuilds the meta-object of the map. In
+    // a bulk insertion a single name which is not allowed, e.g. "keys", makes
+    // all values rejected, so it's used only when it can be easily detected.
+    if(m_item->isEmpty())
+    {
+        m_item->insert(values);
+        if(!m_item->isEmpty()) return filledRoles;
+    }
+
+    for(auto it = values.cbegin(); it != values.cend(); ++it)
+        m_item->insert(it.key(), it.value());
 
     return filledRoles;
 }

@@ -1895,6 +1895,29 @@ private slots:
         QCOMPARE(valueChangedSpy.count(), 2);
     }
 
+    void notAllowedRoleNameTest()
+    {
+        // "keys" is rejected by QQmlPropertyMap, other roles should not be affected
+        TestModel sourceModel({{"key", {1, 2}}, {"keys", {"a", "b"}}, {"color", {"red", "blue"}}});
+
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 2);
+
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->item()->value("key"), 2);
+        QCOMPARE(testObject->item()->value("color"), "blue");
+        QVERIFY(!testObject->item()->contains("keys"));
+
+        // update of a single role and of all roles
+        sourceModel.update(1, 2, "green");
+        QCOMPARE(testObject->item()->value("color"), "green");
+
+        sourceModel.reset({{"key", {2}}, {"keys", {"c"}}, {"color", {"white"}}});
+        QCOMPARE(testObject->item()->value("key"), 2);
+        QCOMPARE(testObject->item()->value("color"), "white");
+    }
+
     void itemObjectCleanupTest()
     {
         TestModel sourceModel1({{"key", {1, 2, 3}}, {"color", {"red", "blue", "green"}}});
