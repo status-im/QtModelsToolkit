@@ -1338,6 +1338,75 @@ private slots:
         QCOMPARE(testObject->item()->value("color"), "red");
     }
 
+    void rowsAddedOnLayoutChangedTest()
+    {
+        // mimics SortFilterProxyModel exposing rows on component completion
+        struct Model : TestModel
+        {
+            using TestModel::TestModel;
+            int count = 0;
+
+            int rowCount(const QModelIndex& parent = {}) const override
+            {
+                return qMin(count, TestModel::rowCount(parent));
+            }
+
+            void setCount(int newCount)
+            {
+                emit layoutAboutToBeChanged();
+                count = newCount;
+
+                const auto indexes = persistentIndexList();
+                for (const auto& index : indexes)
+                    if (index.row() >= count)
+                        changePersistentIndex(index, {});
+
+                emit layoutChanged();
+            }
+        } sourceModel({{"key", {1, 2, 3}}, {"color", {"red", "blue", "green"}}});
+
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 2);
+        QCOMPARE(testObject->available(), false);
+
+        QSignalSpy itemChangedSpy(testObject, &ModelEntry::itemChanged);
+
+        // the item is still not present
+        sourceModel.setCount(1);
+        QCOMPARE(testObject->available(), false);
+        QCOMPARE(itemChangedSpy.count(), 0);
+
+        sourceModel.setCount(3);
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(testObject->item()->value("color"), "blue");
+
+        sourceModel.setCount(1);
+        QCOMPARE(testObject->available(), false);
+        QCOMPARE(testObject->row(), -1);
+        QCOMPARE(testObject->item()->value("color"), {});
+    }
+
+    void cachedItemIsKeptOnLayoutChangedTest()
+    {
+        TestModel sourceModel({{"key", {1, 2, 3}}, {"color", {"red", "blue", "green"}}});
+
+        testObject->setProperty("cacheOnRemoval", true);
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 2);
+
+        sourceModel.remove(1);
+        QCOMPARE(testObject->itemRemovedFromModel(), true);
+
+        sourceModel.invert();
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->itemRemovedFromModel(), true);
+        QCOMPARE(testObject->row(), -1);
+        QCOMPARE(testObject->item()->value("color"), "blue");
+    }
+
     void cacheOnSourceRemovalTest()
     {
         QScopedPointer qObject1 {new QObject()};

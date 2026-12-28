@@ -139,7 +139,7 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
     }
 
     connect(m_sourceModel, &QAbstractItemModel::modelAboutToBeReset, this, &ModelEntry::onModelAboutToBeReset);
-    connect(m_sourceModel, &QAbstractItemModel::modelReset, this, &ModelEntry::onModelReset);
+    connect(m_sourceModel, &QAbstractItemModel::modelReset, this, &ModelEntry::findOrDropItem);
     connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this, [this]() {
         if(m_index.isValid())
             setRow(m_index.row());
@@ -211,12 +211,11 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
                 }
             });
     connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this, [this]() {
-        if(!m_index.isValid())
-        {
-            // Resetting just to cover cases where the rows are removed after the layout change
-            resetItem();
-        }
-        setRow(m_index.row());
+        // Some models, e.g. SortFilterProxyModel, add or remove rows this way
+        if(m_index.isValid())
+            setRow(m_index.row());
+        else
+            findOrDropItem();
     });
 
     emit sourceModelChanged();
@@ -428,11 +427,11 @@ void ModelEntry::onModelAboutToBeReset()
     if(m_cacheOnRemoval && m_index.isValid()) takeSnapshots();
 }
 
-void ModelEntry::onModelReset()
+// To be called when the tracked row is not known anymore, or was not found yet
+void ModelEntry::findOrDropItem()
 {
     const bool hadItem = m_available && !m_itemRemovedFromModel;
 
-    // persistent index is already invalid at this point
     resetIndex();
 
     if(hadItem && !m_index.isValid())

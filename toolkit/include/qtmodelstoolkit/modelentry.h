@@ -61,7 +61,7 @@ protected:
     QModelIndex findIndexInRange(int start, int end) const;
     bool itemHasCorrectRoles() const;
     void onModelAboutToBeReset();
-    void onModelReset();
+    void findOrDropItem();
     void takeSnapshots();
     void cacheItem();
     void resetCachedItem();
