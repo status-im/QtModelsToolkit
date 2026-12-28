@@ -17,7 +17,9 @@
     \l submodelRoleName. Only the first row from the group remains in the
     top-level model (with additional role holding the grouped submodel).
 
-    When rows of the source model are moved, the proxy is reset.
+    The proxy is reset when rows of the source model are moved, or when values of
+    the grouping role are changed in a way that rows have to be grouped
+    differently.
 
     When the source model is destroyed, the proxy is reset asynchronously,
     after returning to the event loop. Until then the rows are exposed as
@@ -344,6 +346,24 @@ void GroupingModel::initSubmodelRole()
         qWarning().nospace() << "GroupingModel: grouping role "
                              << m_groupingRoleName
                              << " not found in the source model";
+}
+
+// Checks if after changing grouping values of the given source rows, the current
+// division of those rows and their neighbours into groups is no longer valid.
+bool GroupingModel::isRegroupingNeeded(int first, int last) const
+{
+    const int count = m_entries.size();
+
+    for (int i = std::max(first, 1); i <= std::min(last + 1, count - 1); i++) {
+        const bool sameGroup = m_entries[i - 1].submodel == m_entries[i].submodel;
+        const bool sameValue = ::data(sourceModel(), i - 1, *m_groupingRole)
+                == ::data(sourceModel(), i, *m_groupingRole);
+
+        if (sameGroup != sameValue)
+            return true;
+    }
+
+    return false;
 }
 
 void GroupingModel::connectSignals(QAbstractItemModel* model)
@@ -688,6 +708,13 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
 
         auto sourceFirst = topLeft.row();
         auto sourceLast = bottomRight.row();
+
+        if ((roles.isEmpty() || roles.contains(*m_groupingRole))
+                && isRegroupingNeeded(sourceFirst, sourceLast)) {
+            beginResetModel();
+            endResetModel();
+            return;
+        }
 
         auto destFirst = m_entries.at(sourceFirst).submodel;
         auto destLast = m_entries.at(sourceLast).submodel;

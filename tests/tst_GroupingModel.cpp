@@ -2751,6 +2751,106 @@ private slots:
         QCOMPARE(groups(model), QStringList({ "a1,a2", "b1" }));
     }
 
+    void groupingValueChangeTest_data()
+    {
+        QTest::addColumn<int>("first");
+        QTest::addColumn<QStringList>("names");
+        QTest::addColumn<QStringList>("expected");
+        QTest::addColumn<bool>("reset");
+
+        // source: a1, a2, b1, c1, c2
+        QTest::newRow("splitting, end of group")
+                << 1 << QStringList{ "X" }
+                << QStringList{ "a1", "a2", "b1", "c1,c2" } << true;
+        QTest::newRow("splitting, last row")
+                << 4 << QStringList{ "X" }
+                << QStringList{ "a1,a2", "b1", "c1", "c2" } << true;
+        QTest::newRow("merging with previous group")
+                << 2 << QStringList{ "A" }
+                << QStringList{ "a1,a2,b1", "c1,c2" } << true;
+        QTest::newRow("merging with next group")
+                << 2 << QStringList{ "C" }
+                << QStringList{ "a1,a2", "b1,c1,c2" } << true;
+        QTest::newRow("moving to adjacent group")
+                << 1 << QStringList{ "B" }
+                << QStringList{ "a1", "a2,b1", "c1,c2" } << true;
+        QTest::newRow("multiple rows")
+                << 1 << QStringList{ "C", "C" }
+                << QStringList{ "a1", "a2,b1,c1,c2" } << true;
+
+        QTest::newRow("single row group, the same groups")
+                << 2 << QStringList{ "X" }
+                << QStringList{ "a1,a2", "b1", "c1,c2" } << false;
+        QTest::newRow("whole group, the same groups")
+                << 0 << QStringList{ "X", "X" }
+                << QStringList{ "a1,a2", "b1", "c1,c2" } << false;
+        QTest::newRow("the same value")
+                << 1 << QStringList{ "A" }
+                << QStringList{ "a1,a2", "b1", "c1,c2" } << false;
+    }
+
+    void groupingValueChangeTest()
+    {
+        QFETCH(int, first);
+        QFETCH(QStringList, names);
+        QFETCH(QStringList, expected);
+        QFETCH(bool, reset);
+
+        QQmlEngine engine;
+
+        for (bool rolesSpecified : { true, false }) {
+            ListModelWrapper sourceModel(engine, R"([
+                { "name": "A", "subname": "a1" },
+                { "name": "A", "subname": "a2" },
+                { "name": "B", "subname": "b1" },
+                { "name": "C", "subname": "c1" },
+                { "name": "C", "subname": "c2" }
+            ])");
+
+            GroupingModel model;
+            model.setGroupingRoleName("name");
+            model.setSourceModel(sourceModel);
+
+            ModelSignalsSpy signalsSpy(&model);
+            QAbstractItemModel* source = sourceModel;
+
+            // change of all rows notified at once
+            {
+                QSignalBlocker blocker(source);
+
+                for (int i = 0; i < names.size(); i++)
+                    sourceModel.setProperty(first + i, "name", names[i]);
+            }
+
+            const auto nameRole = sourceModel.role("name");
+            const QVector<int> roles = rolesSpecified ? QVector<int>{ nameRole }
+                                                      : QVector<int>{};
+
+            emit source->dataChanged(source->index(first, 0),
+                                     source->index(first + names.size() - 1, 0),
+                                     roles);
+
+            QCOMPARE(groups(model), expected);
+            QCOMPARE(signalsSpy.modelAboutToBeResetSpy.count(), reset ? 1 : 0);
+            QCOMPARE(signalsSpy.modelResetSpy.count(), reset ? 1 : 0);
+
+            if (reset)
+                QCOMPARE(signalsSpy.count(), 2);
+
+            // values exposed for groups
+            for (int i = 0; i < model.rowCount(); i++) {
+                const auto index = model.index(i, 0);
+                QCOMPARE(index.data(nameRole),
+                         model.mapToSource(index).data(nameRole));
+            }
+
+            // following changes are handled properly
+            const auto last = expected.last().split(",").size();
+            sourceModel.remove(5 - last, last);
+            QCOMPARE(groups(model), expected.mid(0, expected.size() - 1));
+        }
+    }
+
     void unknownGroupingRoleTest_data()
     {
         QTest::addColumn<QString>("roleName");

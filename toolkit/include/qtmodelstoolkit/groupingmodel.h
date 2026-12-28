@@ -61,6 +61,7 @@ private:
     void init();
     void initRoles();
     void initSubmodelRole();
+    bool isRegroupingNeeded(int first, int last) const;
 
     void connectSignals(QAbstractItemModel* model);
 
