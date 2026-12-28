@@ -174,6 +174,26 @@ private slots:
 
         QCOMPARE(QQmlEngine::objectOwnership(subModel), QQmlEngine::JavaScriptOwnership);
     }
+
+    void testGetDoesNotWarnAboutJsOwnedObjectWithParent()
+    {
+        QStandardItemModel model;
+        model.setItemRoleNames({{ Qt::UserRole, "object" }});
+
+        QObject object;
+        auto child = new QObject(&object);
+        QQmlEngine::setObjectOwnership(child, QQmlEngine::JavaScriptOwnership);
+
+        auto item = new QStandardItem;
+        item->setData(QVariant::fromValue(child), Qt::UserRole);
+        model.appendRow(item);
+
+        ModelQuery utils;
+
+        QTest::failOnWarning();
+        QCOMPARE(utils.get(&model, 0, "object").value<QObject*>(), child);
+        QCOMPARE(QQmlEngine::objectOwnership(child), QQmlEngine::JavaScriptOwnership);
+    }
 };
 
 QTEST_MAIN(TestModelQuery)

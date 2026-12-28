@@ -97,12 +97,15 @@ QVariant ModelQuery::get(QAbstractItemModel *model,
         // by the source model — pin them so the GC cannot delete them.
         // Objects already under JS ownership are left alone: pinning those
         // would leak them, but the GC may then delete them while the model
-        // still refers to them, so surface it.
+        // still refers to them, so surface it. Objects with a parent are never
+        // deleted by the GC.
         if (QObject *obj = value.value<QObject *>()) {
             if (QQmlEngine::objectOwnership(obj) == QQmlEngine::JavaScriptOwnership) {
-                qWarning() << "ModelQuery::get: role" << roleName
-                           << "returned JS-owned object" << obj
-                           << "- not pinning; the JS GC may delete it while the model still uses it";
+                if (!obj->parent()) {
+                    qWarning() << "ModelQuery::get: role" << roleName
+                               << "returned JS-owned object" << obj
+                               << "- not pinning; the JS GC may delete it while the model still uses it";
+                }
             } else {
                 QQmlEngine::setObjectOwnership(obj, QQmlEngine::CppOwnership);
             }
