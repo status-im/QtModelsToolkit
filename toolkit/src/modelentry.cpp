@@ -138,7 +138,8 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
         return;
     }
 
-    connect(m_sourceModel, &QAbstractItemModel::modelReset, this, [this]() { resetIndex(); });
+    connect(m_sourceModel, &QAbstractItemModel::modelAboutToBeReset, this, &ModelEntry::onModelAboutToBeReset);
+    connect(m_sourceModel, &QAbstractItemModel::modelReset, this, &ModelEntry::onModelReset);
     connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this, [this]() {
         if(m_index.isValid())
             setRow(m_index.row());
@@ -157,9 +158,8 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
 
                 if(m_cacheOnRemoval)
                 {
+                    takeSnapshots();
                     cacheItem();
-                    setItemRemovedFromModel(true);
-                    setRow(-1);
                     return;
                 }
                 setAvailable(false);
@@ -349,6 +349,7 @@ void ModelEntry::resetItem()
     {
         setRoles(m_item->keys());
         setAvailable(true);
+        setItemRemovedFromModel(false);
     }
 }
 
@@ -409,9 +410,41 @@ bool ModelEntry::itemHasCorrectRoles() const
            itemKeys.size() == modelRoles.size();
 }
 
-void ModelEntry::cacheItem()
+void ModelEntry::onModelAboutToBeReset()
 {
-    if(!m_cacheOnRemoval) return;
+    // After the reset it's too late, objects held by the item may be already
+    // deleted.
+    if(m_cacheOnRemoval && m_index.isValid()) takeSnapshots();
+}
+
+void ModelEntry::onModelReset()
+{
+    const bool hadItem = m_available && !m_itemRemovedFromModel;
+
+    // persistent index is already invalid at this point
+    resetIndex();
+
+    if(hadItem && !m_index.isValid())
+    {
+        if(m_snapshotsOwner)
+        {
+            cacheItem();
+        }
+        else
+        {
+            setRow(-1);
+            resetItem();
+        }
+    }
+
+    m_snapshots.clear();
+    m_snapshotsOwner.reset();
+}
+
+void ModelEntry::takeSnapshots()
+{
+    m_snapshots.clear();
+    m_snapshotsOwner.reset(new QObject);
 
     for(const auto& role : std::as_const(m_roles))
     {
@@ -431,15 +464,27 @@ void ModelEntry::cacheItem()
 
         if(auto model = qobject_cast<const QAbstractItemModel*>(obj))
         {
-            m_item->insert(role, QVariant::fromValue(new SnapshotModel(
-                                     *model, true, m_item.data())));
+            m_snapshots.insert(role, QVariant::fromValue(new SnapshotModel(
+                                         *model, true, m_snapshotsOwner.get())));
         }
         else
         {
-            const auto snapshot = new SnapshotObject(obj, m_item.data());
-            m_item->insert(role, QVariant::fromValue(snapshot->snapshot()));
+            const auto snapshot = new SnapshotObject(obj, m_snapshotsOwner.get());
+            m_snapshots.insert(role, QVariant::fromValue(snapshot->snapshot()));
         }
     }
+}
+
+void ModelEntry::cacheItem()
+{
+    for(auto it = m_snapshots.cbegin(); it != m_snapshots.cend(); ++it)
+        m_item->insert(it.key(), it.value());
+
+    m_snapshots.clear();
+    m_snapshotsOwner.release()->setParent(m_item.data());
+
+    setItemRemovedFromModel(true);
+    setRow(-1);
 }
 
 void ModelEntry::resetCachedItem()
