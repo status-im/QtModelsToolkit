@@ -36,6 +36,10 @@ public:
     ~ObjectProxyModel() override;
 
     QVariant data(const QModelIndex& index, int role) const override;
+    QModelIndexList match(const QModelIndex& start, int role,
+                          const QVariant& value, int hits = 1,
+                          Qt::MatchFlags flags = Qt::MatchFlags(
+                              Qt::MatchStartsWith | Qt::MatchWrap)) const override;
     void setSourceModel(QAbstractItemModel* sourceModel) override;
     QHash<int, QByteArray> roleNames() const override;
 

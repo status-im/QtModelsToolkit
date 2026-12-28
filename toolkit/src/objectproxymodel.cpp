@@ -179,6 +179,15 @@ QVariant ObjectProxyModel::data(const QModelIndex& index, int role) const
     return QIdentityProxyModel::data(index, role);
 }
 
+QModelIndexList ObjectProxyModel::match(const QModelIndex& start, int role,
+                                        const QVariant& value, int hits,
+                                        Qt::MatchFlags flags) const
+{
+    // QIdentityProxyModel of older Qt versions (e.g. 6.8) searches directly in
+    // the source model, which doesn't have values provided by data().
+    return QAbstractItemModel::match(start, role, value, hits, flags);
+}
+
 void ObjectProxyModel::setSourceModel(QAbstractItemModel* model)
 {
     if (sourceModel() == model)

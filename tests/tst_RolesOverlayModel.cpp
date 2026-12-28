@@ -413,6 +413,22 @@ private slots:
         QCOMPARE(model.sourceModel(), &source2);
         QCOMPARE(model.rowCount(), 2);
     }
+
+    void matchUsesOverlayRoles()
+    {
+        TestModel source({ { "key", { "a", "b" }} });
+        RolesOverlayModel model;
+        model.setKeyRole("key");
+        model.setDefaults({ { "pinned", false } });
+        model.setSourceModel(&source);
+        model.set("b", "pinned", true);
+
+        const auto indexes = model.match(model.index(0, 0), roleId(model, "pinned"),
+                                         true, 1, Qt::MatchExactly);
+
+        QCOMPARE(indexes.size(), 1);
+        QCOMPARE(indexes.first().row(), 1);
+    }
 };
 
 QTEST_MAIN(TestRolesOverlayModel)

@@ -1651,6 +1651,38 @@ private slots:
         source.rename("D", source.index(2, 0));
         QCOMPARE(labels(), "[A]0[x]1[D]2");
     }
+
+    void matchUsesExposedRoles()
+    {
+        QQmlEngine engine;
+        QQmlComponent delegate(&engine);
+        delegate.setData(QByteArrayLiteral(R"(
+            import QtQml
+            QtObject {
+                readonly property string name: "new " + model.name
+                readonly property string extra: "extra " + model.name
+            }
+        )"), QUrl());
+
+        ListModelWrapper sourceModel(engine, R"([{ name: "a" }, { name: "b" }])");
+
+        ObjectProxyModel model;
+        model.setSourceModel(sourceModel);
+        model.setExpectedRoles({ QStringLiteral("name") });
+        model.setExposedRoles({ QStringLiteral("name"), QStringLiteral("extra") });
+        model.setDelegate(&delegate);
+
+        const auto find = [&model](const QByteArray& role, const QString& value) {
+            const auto indexes = model.match(model.index(0, 0),
+                                             model.roleNames().key(role), value,
+                                             1, Qt::MatchExactly);
+            return indexes.isEmpty() ? -1 : indexes.first().row();
+        };
+
+        QCOMPARE(find("name", "new b"), 1);
+        QCOMPARE(find("name", "b"), -1);
+        QCOMPARE(find("extra", "extra b"), 1);
+    }
 };
 
 QTEST_MAIN(TestObjectProxyModel)

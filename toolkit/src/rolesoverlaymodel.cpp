@@ -293,6 +293,15 @@ QVariant RolesOverlayModel::data(const QModelIndex& index, int role) const
     return get(keyAt(index.row()), overlayIt.value());
 }
 
+QModelIndexList RolesOverlayModel::match(const QModelIndex& start, int role,
+                                         const QVariant& value, int hits,
+                                         Qt::MatchFlags flags) const
+{
+    // QIdentityProxyModel of older Qt versions (e.g. 6.8) searches directly in
+    // the source model, which doesn't have values provided by data().
+    return QAbstractItemModel::match(start, role, value, hits, flags);
+}
+
 void RolesOverlayModel::resetInternalData()
 {
     QIdentityProxyModel::resetInternalData();
