@@ -2506,6 +2506,48 @@ private slots:
         QCOMPARE(model.rowCount(), 2);
     }
 
+    void mapToSourceTest()
+    {
+        QQmlEngine engine;
+
+        ListModelWrapper sourceModel(engine, R"([
+            { "name": "A", "subname": "a1" },
+            { "name": "A", "subname": "a2" },
+            { "name": "B", "subname": "b1" },
+            { "name": "C", "subname": "c1" },
+            { "name": "C", "subname": "c2" }
+        ])");
+
+        GroupingModel model;
+        QCOMPARE(model.mapToSource({}), InvalidIdx);
+
+        model.setGroupingRoleName("name");
+        model.setSourceModel(sourceModel);
+        QCOMPARE(model.rowCount(), 3);
+
+        QAbstractItemModel* source = sourceModel;
+
+        // first rows of groups
+        QCOMPARE(model.mapToSource(model.index(0, 0)), source->index(0, 0));
+        QCOMPARE(model.mapToSource(model.index(1, 0)), source->index(2, 0));
+        QCOMPARE(model.mapToSource(model.index(2, 0)), source->index(3, 0));
+
+        QCOMPARE(model.mapToSource({}), InvalidIdx);
+        QCOMPARE(model.mapToSource(source->index(0, 0)), InvalidIdx);
+
+        // methods of the base class relying on the mapping
+        QCOMPARE(model.flags(model.index(1, 0)), source->flags(source->index(2, 0)));
+        QCOMPARE(model.hasChildren(model.index(1, 0)), false);
+
+        auto subnameRole = roleForName(model.roleNames(), "subname");
+        QVERIFY(model.setData(model.index(2, 0), "c1_", subnameRole));
+        QCOMPARE(source->index(3, 0).data(subnameRole), "c1_");
+        QCOMPARE(model.index(2, 0).data(subnameRole), "c1_");
+
+        sourceModel.remove(0, 2);
+        QCOMPARE(model.mapToSource(model.index(1, 0)), source->index(1, 0));
+    }
+
     void submodelResetTest() {
         QQmlEngine engine;
 

@@ -125,13 +125,14 @@ QModelIndex GroupingModel::mapToSource(const QModelIndex& proxyIndex) const
     if (!sourceModel())
         return {};
 
-    if (!proxyIndex.isValid())
+    if (!proxyIndex.isValid() || proxyIndex.model() != this)
         return {};
 
-    if (proxyIndex.model() != sourceModel())
-        return {};
+    // the first row of the group
+    auto destRow = m_submodels.at(proxyIndex.row())->from();
+    auto sourceRow = m_entries.at(destRow).sourceIndex;
 
-    return index(m_submodels[proxyIndex.row()]->from());
+    return sourceModel()->index(sourceRow, proxyIndex.column());
 }
 
 QModelIndex GroupingModel::mapFromSource(const QModelIndex& sourceIndex) const
@@ -212,12 +213,7 @@ QVariant GroupingModel::data(const QModelIndex& index, int role) const
     if (sourceModel() == nullptr)
         return {};
 
-    auto row = index.row();
-
-    auto destRow = m_submodels[row]->from();
-    auto srcRow = m_entries.at(destRow).sourceIndex;
-
-    return sourceModel()->data(sourceModel()->index(srcRow, index.column()), role);
+    return sourceModel()->data(mapToSource(index), role);
 }
 
 QHash<int, QByteArray> GroupingModel::roleNames() const
