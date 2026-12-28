@@ -82,6 +82,11 @@ public:
     //TODO: add mapping for temporarily moved rows
     void createProxyToSourceRowMap();
 
+    // role names are needed on every data() call, but some sources build them
+    // each time
+    mutable QHash<int, QByteArray> knownRoles;
+    bool isRoleKnown(int role) const;
+
     void clear();
     void clearInvalidatedCache();
     bool contains(const QModelIndex& sourceIndex, const QVector<int>& roles = {}) const;
@@ -126,9 +131,14 @@ QVariant WritableProxyModelPrivate::data(const QModelIndex& index, int role, boo
         return {};
     }
 
-    if (proxyToSourceRowMapping[index.row()] >= 0)
+    if (proxyToSourceRowMapping[index.row()] >= 0) {
+        // mapping calls index() of the source, which may be expensive
+        if (cache.isEmpty())
+            return {};
+
         //value in cache (updated role value)
         return data(q.mapToSource(index), role, found, cache);
+    }
 
     //value in inserted rows
     return data(index, role, found, insertedRows);
@@ -137,6 +147,10 @@ QVariant WritableProxyModelPrivate::data(const QModelIndex& index, int role, boo
 template<typename T>
 QVariant WritableProxyModelPrivate::data(const QModelIndex& index, int role, bool& found, const IndexedValues<T>& indexedMap) const
 {
+    // a lookup creates a temporary QPersistentModelIndex
+    if (indexedMap.isEmpty())
+        return {};
+
     QVariant value;
     auto it = indexedMap.find(index);
     if (it != indexedMap.end()) {
@@ -208,6 +222,21 @@ void WritableProxyModelPrivate::createProxyToSourceRowMap()
     auto rowCount = q.rowCount();
     int sourceIter = 0;
 
+    proxyToSourceRowMapping.reserve(rowCount);
+
+    if (insertedRows.isEmpty() && removedRows.isEmpty()) {
+        for (int i = 0; i < rowCount; ++i)
+            proxyToSourceRowMapping.append(i);
+        return;
+    }
+
+    QSet<int> removed;
+    removed.reserve(removedRows.size());
+    for (const auto& idx : std::as_const(removedRows)) {
+        if (idx.isValid())
+            removed.insert(idx.row());
+    }
+
     for (int i = 0; i < rowCount; ++i) {
         if (insertedRows.contains(q.index(i, 0)))
         {
@@ -215,8 +244,7 @@ void WritableProxyModelPrivate::createProxyToSourceRowMap()
             continue;
         }
 
-        while(removedRows.contains(sourceModel->index(sourceIter, 0))
-              && sourceIter < sourceModel->rowCount())
+        while (removed.contains(sourceIter) && sourceIter < sourceModel->rowCount())
             ++sourceIter;
 
         proxyToSourceRowMapping.append(sourceIter);
@@ -342,6 +370,16 @@ void WritableProxyModelPrivate::checkForDirtyRemoval(const QModelIndex& sourceIn
     
 }
 
+bool WritableProxyModelPrivate::isRoleKnown(int role) const
+{
+    if (knownRoles.contains(role))
+        return true;
+
+    // roles may be added without a reset (first insertion, ListModel)
+    knownRoles = q.roleNames();
+    return knownRoles.contains(role);
+}
+
 void WritableProxyModelPrivate::applyRoleNamesFix()
 {
     if (!q.sourceModel())
@@ -365,9 +403,17 @@ QVector<QPair<int, int>> WritableProxyModelPrivate::sourceRowRangesBetween(int s
     int currentStart = -1;
     int currentEnd = -1;
 
+    QHash<int, int> sourceToProxy;
+    sourceToProxy.reserve(end - start + 1);
+    for (int i = 0; i < proxyToSourceRowMapping.size(); ++i) {
+        const auto sourceRow = proxyToSourceRowMapping[i];
+        if (sourceRow >= start && sourceRow <= end)
+            sourceToProxy.insert(sourceRow, i);
+    }
+
     for (int i = start; i <= end; ++i)
     {
-        auto proxyRow = sourceToProxyRow(i);
+        auto proxyRow = sourceToProxy.value(i, -1);
 
         if (proxyRow == -1) //is removed
         {
@@ -720,6 +766,7 @@ void WritableProxyModel::setSourceModel(QAbstractItemModel* sourceModel)
     beginResetModel();
 
     d->clear();
+    d->knownRoles.clear();
 
     if (QAbstractProxyModel::sourceModel())
         disconnect(QAbstractProxyModel::sourceModel(), nullptr, this, nullptr);
@@ -852,8 +899,7 @@ QVariant WritableProxyModel::data(const QModelIndex& index, int role) const
     if (!sourceModel())
         return {};
 
-    auto roleNames = this->roleNames();
-    if (!roleNames.contains(role))
+    if (!d->isRoleKnown(role))
         return {};
 
     bool found = false;
@@ -1095,6 +1141,7 @@ void WritableProxyModel::onModelAboutToBeReset()
 
 void WritableProxyModel::onModelReset()
 {
+    d->knownRoles.clear();
     d->clearInvalidatedCache();
     d->createProxyToSourceRowMap();
     resetInternalData();

@@ -10,6 +10,7 @@
 
 #include <qtmodelstoolkit/testing/modeltestutils.h>
 #include <qtmodelstoolkit/testing/persistentindexestester.h>
+#include <qtmodelstoolkit/testing/testmodel.h>
 
 using namespace qtmt;
 
@@ -789,6 +790,44 @@ private slots:
                      inserted.size() + edited.size());
             QCOMPARE(model.dirty(), true);
         }
+    }
+
+    void rolesOfSourceModelChange()
+    {
+        TestModel sourceModel;
+        TestModel otherModel({{ "a", { "a1" }}, { "b", { "b1" }}});
+
+        WritableProxyModel model;
+        model.setSourceModel(&otherModel);
+        QCOMPARE(model.index(0, 0).data(1), "b1");
+
+        // different source model
+        model.setSourceModel(&sourceModel);
+        QCOMPARE(model.rowCount(), 0);
+
+        // roles appear with the first insertion
+        sourceModel.appendAndInitRoles({{ "a", { "a1", "a2" }}});
+        QCOMPARE(model.index(1, 0).data(0), "a2");
+        QCOMPARE(model.index(1, 0).data(1), QVariant());
+
+        // roles are changed on reset
+        sourceModel.reset({{ "a", { "a3" }}, { "b", { "b3" }}});
+        QCOMPARE(model.index(0, 0).data(0), "a3");
+        QCOMPARE(model.index(0, 0).data(1), "b3");
+
+        // role unknown to the source is not exposed, even if set
+        QVERIFY(model.setData(model.index(0, 0), "x", 5));
+        QCOMPARE(model.index(0, 0).data(5), QVariant());
+
+        // role removed on reset is not exposed, also for rows kept in the proxy
+        QVERIFY(model.setData(model.index(0, 0), "b3_", 1));
+        QCOMPARE(model.index(0, 0).data(1), "b3_");
+
+        sourceModel.reset({{ "a", { "a4" }}});
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.index(0, 0).data(0), "a3");
+        QCOMPARE(model.index(0, 0).data(1), QVariant());
+        QCOMPARE(model.index(1, 0).data(0), "a4");
     }
 
     void updatedDataIsKeptAfterSourceModelResetToEmpty()
