@@ -1231,17 +1231,17 @@ void WritableProxyModel::onRowsMoved(const QModelIndex& sourceParent, int /*sour
     emit layoutChanged();
 }
 
-void WritableProxyModel::onLayoutAboutToBeChanged(const QList<QPersistentModelIndex>& sourceParents, QAbstractItemModel::LayoutChangeHint /*hint*/)
+void WritableProxyModel::onLayoutAboutToBeChanged(const QList<QPersistentModelIndex>& sourceParents, QAbstractItemModel::LayoutChangeHint hint)
 {
     if (!affectsTopLevel(sourceParents))
         return;
 
-    emit layoutAboutToBeChanged();
+    emit layoutAboutToBeChanged({}, hint);
 
     d->storePersitentIndexes();
 }
 
-void WritableProxyModel::onLayoutChanged(const QList<QPersistentModelIndex>& sourceParents, QAbstractItemModel::LayoutChangeHint /*hint*/)
+void WritableProxyModel::onLayoutChanged(const QList<QPersistentModelIndex>& sourceParents, QAbstractItemModel::LayoutChangeHint hint)
 {
     if (!affectsTopLevel(sourceParents))
         return;
@@ -1252,7 +1252,7 @@ void WritableProxyModel::onLayoutChanged(const QList<QPersistentModelIndex>& sou
     d->createProxyToSourceRowMap();
     d->updatePersistentIndexes();
 
-    emit layoutChanged();
+    emit layoutChanged({}, hint);
 
     d->checkForDirtyRemoval({}, {});
 }

@@ -4219,6 +4219,61 @@ private slots:
         QCOMPARE(model.data(model.index(1), roleForName(roles, "name")), "B");
         QCOMPARE(model.data(model.index(2), roleForName(roles, "name")), "C");
     }
+
+    void layoutChangeHintIsForwardedTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3 }}, { "name", { "a", "b", "c" }}
+        });
+
+        QSortFilterProxyModel sorted;
+        sorted.setSourceModel(&source);
+        sorted.setSortRole(1);
+        sorted.sort(0);
+
+        TestModel other(QList<QPair<QString, QVariantList>> {
+            { "id", { 4, 5 }}, { "name", { "d", "e" }}
+        });
+
+        ConcatModel model;
+
+        SourceModel source1, source2;
+        source1.setModel(&sorted);
+        source2.setModel(&other);
+
+        auto sources = model.sources();
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+        model.componentComplete();
+
+        QSignalSpy aboutToBeChangedSpy(&model, &QAbstractItemModel::layoutAboutToBeChanged);
+        QSignalSpy changedSpy(&model, &QAbstractItemModel::layoutChanged);
+        const auto hint = [](const QSignalSpy& spy) {
+            return spy.last().at(1).value<QAbstractItemModel::LayoutChangeHint>();
+        };
+
+        sorted.sort(0, Qt::DescendingOrder);
+
+        QCOMPARE(aboutToBeChangedSpy.count(), 1);
+        QCOMPARE(changedSpy.count(), 1);
+        QCOMPARE(hint(aboutToBeChangedSpy), QAbstractItemModel::VerticalSortHint);
+        QCOMPARE(hint(changedSpy), QAbstractItemModel::VerticalSortHint);
+        QCOMPARE(model.index(0, 0).data(roleForName(model.roleNames(), "name")), "c");
+
+        // no hint from the source
+        emit sorted.layoutAboutToBeChanged();
+        emit sorted.layoutChanged();
+        QCOMPARE(hint(aboutToBeChangedSpy), QAbstractItemModel::NoLayoutChangeHint);
+        QCOMPARE(hint(changedSpy), QAbstractItemModel::NoLayoutChangeHint);
+
+        // changes of several sources combined
+        emit sorted.layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
+        emit other.layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
+        emit other.layoutChanged({}, QAbstractItemModel::VerticalSortHint);
+        emit sorted.layoutChanged({}, QAbstractItemModel::VerticalSortHint);
+        QCOMPARE(changedSpy.count(), 3);
+        QCOMPARE(hint(changedSpy), QAbstractItemModel::NoLayoutChangeHint);
+    }
 };
 
 QTEST_MAIN(TestConcatModel)

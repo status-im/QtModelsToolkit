@@ -267,9 +267,9 @@ void MovableModel::syncedSourceDataChanged(const QModelIndex& topLeft,
 
 void MovableModel::sourceLayoutAboutToBeChanged(
         const QList<QPersistentModelIndex>& /*parents*/,
-        QAbstractItemModel::LayoutChangeHint /*hint*/)
+        QAbstractItemModel::LayoutChangeHint hint)
 {
-    emit layoutAboutToBeChanged();
+    emit layoutAboutToBeChanged({}, hint);
 
     const auto persistentIndexes = persistentIndexList();
 
@@ -287,7 +287,7 @@ void MovableModel::sourceLayoutAboutToBeChanged(
 
 void MovableModel::sourceLayoutChanged(
         const QList<QPersistentModelIndex>& /*parents*/,
-        QAbstractItemModel::LayoutChangeHint /*hint*/)
+        QAbstractItemModel::LayoutChangeHint hint)
 {
     for (int i = 0; i < m_proxyIndexes.size(); ++i) {
         auto p = m_layoutChangePersistentIndexes.at(i);
@@ -298,7 +298,7 @@ void MovableModel::sourceLayoutChanged(
     m_layoutChangePersistentIndexes.clear();
     m_proxyIndexes.clear();
 
-    emit layoutChanged();
+    emit layoutChanged({}, hint);
 }
 
 void MovableModel::desyncedSourceDataChanged(const QModelIndex& topLeft,

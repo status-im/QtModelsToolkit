@@ -381,8 +381,10 @@ void LeftJoinModel::connectLeftModelSignals()
             endMoveRows();
     });
 
-    connect(m_leftModel, &QAbstractItemModel::layoutAboutToBeChanged, this, [this]() {
-        emit layoutAboutToBeChanged();
+    connect(m_leftModel, &QAbstractItemModel::layoutAboutToBeChanged, this,
+            [this](const QList<QPersistentModelIndex>& /*parents*/,
+                   QAbstractItemModel::LayoutChangeHint hint) {
+        emit layoutAboutToBeChanged({}, hint);
 
         const auto persistentIndexes = persistentIndexList();
         m_layoutChangeIndexes.reserve(persistentIndexes.size());
@@ -396,13 +398,15 @@ void LeftJoinModel::connectLeftModelSignals()
         }
     });
 
-    connect(m_leftModel, &QAbstractItemModel::layoutChanged, this, [this]() {
+    connect(m_leftModel, &QAbstractItemModel::layoutChanged, this,
+            [this](const QList<QPersistentModelIndex>& /*parents*/,
+                   QAbstractItemModel::LayoutChangeHint hint) {
         for (const auto& [proxyIndex, sourceIndex] : std::as_const(m_layoutChangeIndexes))
             changePersistentIndex(proxyIndex, index(sourceIndex.row()));
 
         m_layoutChangeIndexes.clear();
 
-        emit layoutChanged();
+        emit layoutChanged({}, hint);
     });
 
     connect(m_leftModel, &QAbstractItemModel::modelAboutToBeReset, this,

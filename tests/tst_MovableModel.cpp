@@ -1505,6 +1505,41 @@ private slots:
         model.move(0, 1);
         QCOMPARE(names(), "DCB");
     }
+
+    void layoutChangeHintIsForwardedTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3 }}, { "name", { "a", "b", "c" }}
+        });
+
+        QSortFilterProxyModel sorted;
+        sorted.setSourceModel(&source);
+        sorted.setSortRole(1);
+        sorted.sort(0);
+
+        MovableModel model;
+        model.setSourceModel(&sorted);
+
+        QSignalSpy aboutToBeChangedSpy(&model, &QAbstractItemModel::layoutAboutToBeChanged);
+        QSignalSpy changedSpy(&model, &QAbstractItemModel::layoutChanged);
+        const auto hint = [](const QSignalSpy& spy) {
+            return spy.last().at(1).value<QAbstractItemModel::LayoutChangeHint>();
+        };
+
+        sorted.sort(0, Qt::DescendingOrder);
+
+        QCOMPARE(aboutToBeChangedSpy.count(), 1);
+        QCOMPARE(changedSpy.count(), 1);
+        QCOMPARE(hint(aboutToBeChangedSpy), QAbstractItemModel::VerticalSortHint);
+        QCOMPARE(hint(changedSpy), QAbstractItemModel::VerticalSortHint);
+        QCOMPARE(model.index(0, 0).data(1), "c");
+
+        // no hint from the source
+        emit sorted.layoutAboutToBeChanged();
+        emit sorted.layoutChanged();
+        QCOMPARE(hint(aboutToBeChangedSpy), QAbstractItemModel::NoLayoutChangeHint);
+        QCOMPARE(hint(changedSpy), QAbstractItemModel::NoLayoutChangeHint);
+    }
 };
 
 QTEST_MAIN(TestMovableModel)

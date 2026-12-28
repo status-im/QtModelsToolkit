@@ -431,7 +431,7 @@ void ConcatModel::componentComplete()
             // there will be no notification about the end
             if (m_initialized) {
                 m_moves[i] = {};
-                endSourceLayoutChange(i);
+                endSourceLayoutChange(i, NoLayoutChangeHint);
                 endSourceReset(i);
             }
 
@@ -744,7 +744,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
             return;
 
         if (m_layoutChanges[index].inProgress) {
-            endSourceLayoutChange(index);
+            endSourceLayoutChange(index, NoLayoutChangeHint);
             return;
         }
 
@@ -772,14 +772,16 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
     });
 
     connect(model, &QAbstractItemModel::layoutAboutToBeChanged, context,
-            [this, index]
+            [this, index](const QList<QPersistentModelIndex>& /*parents*/,
+                          LayoutChangeHint hint)
     {
         if (m_initialized)
-            beginSourceLayoutChange(index);
+            beginSourceLayoutChange(index, hint);
     });
 
     connect(model, &QAbstractItemModel::layoutChanged, context,
-            [this, model, index]
+            [this, model, index](const QList<QPersistentModelIndex>& /*parents*/,
+                                 LayoutChangeHint hint)
     {
         if (!m_initialized) {
             initializeIfNotEmpty();
@@ -787,7 +789,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         }
 
         if (m_layoutChanges[index].inProgress) {
-            endSourceLayoutChange(index);
+            endSourceLayoutChange(index, hint);
             return;
         }
 
@@ -904,10 +906,10 @@ bool ConcatModel::isLayoutChangeInProgress() const
                        [](const auto& change) { return change.inProgress; });
 }
 
-void ConcatModel::beginSourceLayoutChange(int sourceIndex)
+void ConcatModel::beginSourceLayoutChange(int sourceIndex, LayoutChangeHint hint)
 {
     if (!isLayoutChangeInProgress()) {
-        emit layoutAboutToBeChanged();
+        emit layoutAboutToBeChanged({}, hint);
 
         // Moves can't be notified during the layout change, must be a part of it
         for (auto i = 0; i < m_sources.size(); ++i) {
@@ -945,7 +947,7 @@ void ConcatModel::beginSourceLayoutChange(int sourceIndex)
     }
 }
 
-void ConcatModel::endSourceLayoutChange(int sourceIndex)
+void ConcatModel::endSourceLayoutChange(int sourceIndex, LayoutChangeHint hint)
 {
     if (!m_layoutChanges[sourceIndex].inProgress)
         return;
@@ -954,6 +956,14 @@ void ConcatModel::endSourceLayoutChange(int sourceIndex)
 
     if (isLayoutChangeInProgress())
         return;
+
+    // The hint describes a change of a single source, not combined changes
+    const auto isPending = [](const auto& change) { return change.pending; };
+    const auto isMoved = [](const auto& move) { return move.isPending(); };
+
+    if (std::count_if(m_layoutChanges.cbegin(), m_layoutChanges.cend(), isPending) > 1
+            || std::any_of(m_moves.cbegin(), m_moves.cend(), isMoved))
+        hint = NoLayoutChangeHint;
 
     const auto persistentIndexes = persistentIndexList();
     const auto previousCounts = m_rowCounts;
@@ -1016,7 +1026,7 @@ void ConcatModel::endSourceLayoutChange(int sourceIndex)
 
     changePersistentIndexList(from, to);
 
-    emit layoutChanged();
+    emit layoutChanged({}, hint);
 }
 
 // Removes all exposed rows of the given source and inserts the current ones
