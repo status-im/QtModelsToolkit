@@ -709,6 +709,59 @@ private slots:
         QCOMPARE(testObject->item()->value("key"), 1);
     }
 
+    void rowOfTrackedItemTest()
+    {
+        QQmlEngine engine;
+        ListModelWrapper sourceModel(engine, QJsonArray{
+            QJsonObject{{"key", 1}}, QJsonObject{{"key", 2}}, QJsonObject{{"key", 3}}, QJsonObject{{"key", 4}}});
+
+        testObject->setProperty("sourceModel", QVariant::fromValue(sourceModel.model()));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 3);
+        QCOMPARE(testObject->row(), 2);
+
+        QSignalSpy rowChangedSpy(testObject, &ModelEntry::rowChanged);
+        QSignalSpy itemChangedSpy(testObject, &ModelEntry::itemChanged);
+
+        // insertion before and after the tracked row
+        sourceModel.insert(0, QJsonObject{{"key", 5}});
+        QCOMPARE(testObject->row(), 3);
+        QCOMPARE(rowChangedSpy.count(), 1);
+
+        sourceModel.append(QJsonArray{QJsonObject{{"key", 6}}});
+        QCOMPARE(testObject->row(), 3);
+        QCOMPARE(rowChangedSpy.count(), 1);
+
+        // removal before and after the tracked row
+        sourceModel.remove(0, 2);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(rowChangedSpy.count(), 2);
+
+        sourceModel.remove(3);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(rowChangedSpy.count(), 2);
+
+        // tracked row moved, source: 2, 3, 4
+        sourceModel.move(1, 0);
+        QCOMPARE(testObject->row(), 0);
+        QCOMPARE(rowChangedSpy.count(), 3);
+
+        // other row moved over the tracked one, keys before: 3, 2, 4
+        sourceModel.move(2, 0);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(rowChangedSpy.count(), 4);
+
+        // move not affecting the tracked row, keys before: 4, 3, 2
+        sourceModel.append(QJsonArray{QJsonObject{{"key", 7}}});
+        sourceModel.move(2, 3);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(rowChangedSpy.count(), 4);
+
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->item()->value("key"), 3);
+        QCOMPARE(itemChangedSpy.count(), 0);
+    }
+
     void sourceModelResetTest()
     {
         QQmlEngine engine;
@@ -823,7 +876,7 @@ private slots:
         QCOMPARE(testObject->item()->value("key"), 1);
         QCOMPARE(testObject->item()->value("color"), "red");
 
-        // inserting a new row -> nothing should change
+        // inserting a new row -> only the row should change
         sourceModel.insert(0, QJsonObject{{"key", 3}, {"color", "green"}});
 
         QCOMPARE(sourceModelChangedSpy.count(), 1);
@@ -832,10 +885,10 @@ private slots:
         QCOMPARE(itemChangedSpy.count(), 1);
         QCOMPARE(availableChangedSpy.count(), 1);
         QCOMPARE(rolesChangedSpy.count(), 1);
-        QCOMPARE(rowChangedSpy.count(), 1);
+        QCOMPARE(rowChangedSpy.count(), 2);
 
-        QCOMPARE(testObject->row(), 0);
-        QCOMPARE(rowProperty.read(testObject), 0);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(rowProperty.read(testObject), 1);
         QCOMPARE(testObject->available(), true);
         QCOMPARE(availableProperty.read(testObject), true);
         QCOMPARE(testObject->roles().size(), 2);
@@ -852,7 +905,7 @@ private slots:
         QCOMPARE(itemChangedSpy.count(), 2);
         QCOMPARE(availableChangedSpy.count(), 2);
         QCOMPARE(rolesChangedSpy.count(), 2);
-        QCOMPARE(rowChangedSpy.count(), 2);
+        QCOMPARE(rowChangedSpy.count(), 3);
 
         QCOMPARE(testObject->row(), -1);
         QCOMPARE(rowProperty.read(testObject), -1);
@@ -878,7 +931,7 @@ private slots:
         QCOMPARE(itemChangedSpy.count(), 3);
         QCOMPARE(availableChangedSpy.count(), 3);
         QCOMPARE(rolesChangedSpy.count(), 3);
-        QCOMPARE(rowChangedSpy.count(), 3);
+        QCOMPARE(rowChangedSpy.count(), 4);
     }
 
     void sourceModelRowsRemovedTest()

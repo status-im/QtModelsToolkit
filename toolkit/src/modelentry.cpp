@@ -140,22 +140,13 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
 
     connect(m_sourceModel, &QAbstractItemModel::modelReset, this, [this]() { resetIndex(); });
     connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this, [this]() {
-        if(!m_index.isValid())
-        {
+        if(m_index.isValid())
+            setRow(m_index.row());
+        else
             resetIndex();
-        }
     });
-    connect(m_sourceModel,
-            &QAbstractItemModel::rowsMoved,
-            this,
-            [this](const QModelIndex& /*parent*/, int start, int end, const QModelIndex& destination, int /*row*/) {
-                if(!m_index.isValid()) return;
-
-                if(m_index.row() >= destination.row() && m_index.row() <= destination.row() + (end - start))
-                {
-                    emit rowChanged();
-                }
-            });
+    connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this, [this]() { setRow(m_index.row()); });
+    connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this, [this]() { setRow(m_index.row()); });
     connect(m_sourceModel,
             &QAbstractItemModel::rowsAboutToBeRemoved,
             this,
