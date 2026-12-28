@@ -11,9 +11,11 @@
 #include <qtmodelstoolkit/snapshotmodel.h>
 #include <qtmodelstoolkit/writableproxymodel.h>
 
+#include <qtmodelstoolkit/testing/modelsignalsspy.h>
 #include <qtmodelstoolkit/testing/modeltestutils.h>
 #include <qtmodelstoolkit/testing/persistentindexestester.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
+#include <qtmodelstoolkit/testing/treemodel.h>
 
 using namespace qtmt;
 
@@ -2080,6 +2082,33 @@ private slots:
         emit sorted.layoutChanged();
         QCOMPARE(hint(aboutToBeChangedSpy), QAbstractItemModel::NoLayoutChangeHint);
         QCOMPARE(hint(changedSpy), QAbstractItemModel::NoLayoutChangeHint);
+    }
+
+    // Only top-level rows of a tree model are exposed
+    void nestedRowsTest()
+    {
+        TreeModel source({ "A", "B" });
+
+        WritableProxyModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setSourceModel(&source);
+
+        ModelSignalsSpy signalsSpy(&model);
+        const auto parent = source.index(0, 0);
+
+        for (int i = 0; i < 4; i++)
+            source.insert(QString::number(i), i, parent);
+
+        source.rename("x", source.index(1, 0, parent));
+        source.rename("y", source.index(3, 0, parent));
+        source.remove(0, parent);
+
+        QCOMPARE(signalsSpy.count(), 0);
+        QCOMPARE(model.rowCount(), 2);
+
+        // changes of the top level are still handled
+        source.rename("C", source.index(0, 0));
+        QCOMPARE(signalsSpy.dataChangedSpy.count(), 1);
     }
 };
 

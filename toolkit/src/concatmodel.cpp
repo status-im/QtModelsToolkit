@@ -319,9 +319,9 @@ int ConcatModel::fromSourceRow(const QAbstractItemModel* model, int row) const
     return exposedRow == -1 ? -1 : countPrefix(sourceIndex) + exposedRow;
 }
 
-int ConcatModel::rowCount(const QModelIndex& /*parent*/) const
+int ConcatModel::rowCount(const QModelIndex& parent) const
 {
-    if (!m_initialized)
+    if (!m_initialized || parent.isValid())
         return 0;
 
     return rowCountInternal();
@@ -660,9 +660,9 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
     const auto context = m_slotsContexts[index].get();
 
     connect(model, &QAbstractItemModel::rowsAboutToBeInserted, context,
-            [this, index](const QModelIndex &/*parent*/, int first, int last)
+            [this, index](const QModelIndex& parent, int first, int last)
     {
-        if (!m_initialized)
+        if (!m_initialized || parent.isValid())
             return;
 
         // Insertion is notified in rowsInserted, until then new rows must not
@@ -671,8 +671,11 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
     });
 
     connect(model, &QAbstractItemModel::rowsInserted, context,
-            [this, model, index](const QModelIndex &/*parent*/, int first, int last)
+            [this, model, index](const QModelIndex& parent, int first, int last)
     {
+        if (parent.isValid())
+            return;
+
         if (!m_initialized) {
             initializeIfNotEmpty();
             return;
@@ -698,9 +701,9 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
     });
 
     connect(model, &QAbstractItemModel::rowsAboutToBeRemoved, context,
-            [this, index](const QModelIndex &/*parent*/, int first, int last)
+            [this, index](const QModelIndex& parent, int first, int last)
     {
-        if (!m_initialized)
+        if (!m_initialized || parent.isValid())
             return;
 
         auto prefix = this->countPrefix(index);
@@ -714,9 +717,9 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
     });
 
     connect(model, &QAbstractItemModel::rowsRemoved, context,
-            [this, index]
+            [this, index](const QModelIndex& parent)
     {
-        if (!m_initialized)
+        if (!m_initialized || parent.isValid())
             return;
 
         m_hiddenRows[index] = {};
@@ -724,10 +727,11 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
 
     connect(model, &QAbstractItemModel::rowsAboutToBeMoved, context,
             [this, model, index](
-                const QModelIndex&, int sourceStart, int sourceEnd,
-                const QModelIndex&, int destinationRow)
+                const QModelIndex& sourceParent, int sourceStart, int sourceEnd,
+                const QModelIndex& destinationParent, int destinationRow)
     {
-        if (!m_initialized)
+        if (!m_initialized || sourceParent.isValid()
+                || destinationParent.isValid())
             return;
 
         m_moves[index] = { sourceStart, sourceEnd, destinationRow,
@@ -738,10 +742,19 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
             m_layoutChanges[index].inProgress = true;
     });
 
-    connect(model, &QAbstractItemModel::rowsMoved, context, [this, index]
+    connect(model, &QAbstractItemModel::rowsMoved, context,
+            [this, index](const QModelIndex& sourceParent, int, int,
+                          const QModelIndex& destinationParent)
     {
         if (!m_initialized)
             return;
+
+        if (sourceParent.isValid() || destinationParent.isValid()) {
+            // Moved between the top level and a nested one
+            if (sourceParent.isValid() != destinationParent.isValid())
+                replaceSourceRows(index);
+            return;
+        }
 
         if (m_layoutChanges[index].inProgress) {
             endSourceLayoutChange(index, NoLayoutChangeHint);
@@ -842,7 +855,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
     connect(model, &QAbstractItemModel::dataChanged, context,
             [this, index](auto& topLeft, const auto& bottomRight, auto& roles)
     {
-        if (!m_initialized)
+        if (!m_initialized || topLeft.parent().isValid())
             return;
 
         // Rows of the source model may differ from the exposed ones when the

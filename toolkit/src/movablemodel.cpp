@@ -257,10 +257,55 @@ void MovableModel::resetInternalData()
         syncOrderInternal();
 }
 
+void MovableModel::syncedSourceRowsAboutToBeInserted(const QModelIndex& parent,
+                                                     int first, int last)
+{
+    if (!parent.isValid())
+        beginInsertRows({}, first, last);
+}
+
+void MovableModel::syncedSourceRowsInserted(const QModelIndex& parent)
+{
+    if (!parent.isValid())
+        endInsertRows();
+}
+
+void MovableModel::syncedSourceRowsAboutToBeRemoved(const QModelIndex& parent,
+                                                    int first, int last)
+{
+    if (!parent.isValid())
+        beginRemoveRows({}, first, last);
+}
+
+void MovableModel::syncedSourceRowsRemoved(const QModelIndex& parent)
+{
+    if (!parent.isValid())
+        endRemoveRows();
+}
+
+void MovableModel::syncedSourceRowsAboutToBeMoved(
+        const QModelIndex& sourceParent, int sourceStart, int sourceEnd,
+        const QModelIndex& destinationParent, int destinationRow)
+{
+    if (!sourceParent.isValid() && !destinationParent.isValid())
+        beginMoveRows({}, sourceStart, sourceEnd, {}, destinationRow);
+}
+
+void MovableModel::syncedSourceRowsMoved(
+        const QModelIndex& sourceParent, int /*sourceStart*/, int /*sourceEnd*/,
+        const QModelIndex& destinationParent)
+{
+    if (!sourceParent.isValid() && !destinationParent.isValid())
+        endMoveRows();
+}
+
 void MovableModel::syncedSourceDataChanged(const QModelIndex& topLeft,
                                            const QModelIndex& bottomRight,
                                            const QVector<int>& roles)
 {
+    if (topLeft.parent().isValid())
+        return;
+
     emit dataChanged(index(topLeft.row(), topLeft.column()),
                      index(bottomRight.row(), bottomRight.column()), roles);
 }
@@ -305,6 +350,9 @@ void MovableModel::desyncedSourceDataChanged(const QModelIndex& topLeft,
                                      const QModelIndex& bottomRight,
                                      const QVector<int>& roles)
 {
+    if (topLeft.parent().isValid())
+        return;
+
     int first = -1;
     int last = -1;
 
@@ -330,20 +378,24 @@ void MovableModel::desyncedSourceDataChanged(const QModelIndex& topLeft,
 void MovableModel::sourceRowsInserted(const QModelIndex& parent, int first,
                                       int last)
 {
-    Q_ASSERT(!parent.isValid());
-
-    m_rowsChanging = true;
-    beginInsertRows({}, first, last);
+    if (parent.isValid())
+        return;
 
     int oldCount = m_indexes.size();
     int insertCount = last - first + 1;
+
+    // The source may have more rows if they were moved from a nested level
+    const int position = std::min(first, oldCount);
+
+    m_rowsChanging = true;
+    beginInsertRows({}, position, position + insertCount - 1);
 
     m_indexes.reserve(m_indexes.size() + insertCount);
 
     for (auto i = first; i <= last; i++)
         m_indexes.emplace_back(m_sourceModel->index(i, 0));
 
-    std::rotate(m_indexes.begin() + first, m_indexes.begin() + oldCount,
+    std::rotate(m_indexes.begin() + position, m_indexes.begin() + oldCount,
                 m_indexes.end());
 
     m_rowsChanging = false;
@@ -353,7 +405,9 @@ void MovableModel::sourceRowsInserted(const QModelIndex& parent, int first,
 void MovableModel::sourceRowsAboutToBeRemoved(const QModelIndex& parent,
                                               int first, int last)
 {
-    Q_ASSERT(!parent.isValid());
+    if (parent.isValid())
+        return;
+
     Q_ASSERT(!m_synced);
 
     std::vector<int> indicesToRemove;
@@ -500,22 +554,22 @@ void MovableModel::connectSignals(bool synced)
 
     if (synced) {
         connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeInserted, this,
-                &MovableModel::beginInsertRows);
+                &MovableModel::syncedSourceRowsAboutToBeInserted);
 
         connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
-                &MovableModel::endInsertRows);
+                &MovableModel::syncedSourceRowsInserted);
 
         connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
-                &MovableModel::beginRemoveRows);
+                &MovableModel::syncedSourceRowsAboutToBeRemoved);
 
         connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this,
-                &MovableModel::endRemoveRows);
+                &MovableModel::syncedSourceRowsRemoved);
 
         connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeMoved, this,
-                &MovableModel::beginMoveRows);
+                &MovableModel::syncedSourceRowsAboutToBeMoved);
 
         connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this,
-                &MovableModel::endMoveRows);
+                &MovableModel::syncedSourceRowsMoved);
 
         connect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
                 &MovableModel::syncedSourceDataChanged);
@@ -544,6 +598,15 @@ void MovableModel::connectSignals(bool synced)
 
     connect(m_sourceModel, &QAbstractItemModel::modelReset, this,
             &MovableModel::endResetModel);
+
+    connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this,
+            [](const QModelIndex& sourceParent, int, int,
+               const QModelIndex& destinationParent) {
+        if (sourceParent.isValid() != destinationParent.isValid())
+            qWarning() << "MovableModel: moving rows between the top level and "
+                          "nested levels of the source model is not supported, "
+                          "the move is ignored.";
+    });
 
     // Other objects using that model (e.g. proxies) may not know yet that it's
     // destroyed, notifying immediately may lead to accessing it via them.

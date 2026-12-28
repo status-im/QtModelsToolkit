@@ -87,6 +87,11 @@ Online documentation can be found here: https://status-im.github.io/QtModelsTool
   a `ListModel` on the first insertion. Adding roles to the already existing
   ones, without resetting the model, is not supported. Note that `ListModel`
   allows that, so all its elements should have the same set of roles.
+- **Rows are not moved between the top level and nested levels of a source
+  model.** Models exposing a flat list, e.g. `MovableModel` or `ModelEntry`, use
+  only the top-level rows of a tree model. Changes of nested rows are ignored,
+  but after moving rows between these levels the content may be outdated until
+  the source model is reset.
 
 ## Getting Started
 

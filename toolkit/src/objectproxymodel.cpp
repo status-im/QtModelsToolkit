@@ -212,6 +212,10 @@ void ObjectProxyModel::setSourceModel(QAbstractItemModel* model)
         if (!topLeft.isValid() || !bottomRight.isValid())
             return;
 
+        // Row objects exist only for top-level rows
+        if (topLeft.parent().isValid())
+            return;
+
         // Empty list of roles means that any role may have changed.
         const auto isChanged = [&roles](int role) {
             return roles.isEmpty() || roles.contains(role);

@@ -4,6 +4,7 @@
 #include <qtmodelstoolkit/testing/listmodelwrapper.h>
 #include <qtmodelstoolkit/testing/modelsignalsspy.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
+#include <qtmodelstoolkit/testing/treemodel.h>
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -12,6 +13,7 @@
 #include <QQmlEngine>
 #include <QSignalSpy>
 #include <QTest>
+#include <QRegularExpression>
 #include <memory>
 
 using namespace qtmt;
@@ -2119,6 +2121,77 @@ private slots:
         QCOMPARE(sourceModelChangedSpy.count(), 0);
         QCOMPARE(testObject->available(), true);
         QCOMPARE(testObject->item()->value("color"), "blue");
+    }
+
+    // Only top-level rows of a tree model are tracked
+    void nestedRowsTest()
+    {
+        TreeModel source({ "A", "B", "C" });
+
+        ModelEntry entry;
+        entry.setProperty("key", "name");
+        entry.setProperty("value", "B");
+        entry.setProperty("sourceModel",
+                          QVariant::fromValue<QAbstractItemModel*>(&source));
+
+        QCOMPARE(entry.row(), 1);
+
+        QSignalSpy availableChangedSpy(&entry, &ModelEntry::availableChanged);
+        QSignalSpy rowChangedSpy(&entry, &ModelEntry::rowChanged);
+
+        // changes within the nested level
+        const auto parent = [&source] { return source.index(0, 0); };
+
+        for (int i = 0; i < 6; i++)
+            source.insert(QString::number(i), i, parent());
+
+        source.rename("x", source.index(1, 0, parent()));
+        source.rename("y", source.index(5, 0, parent()));
+        QVERIFY(source.move(0, parent(), 3, parent()));
+        source.remove(1, parent());
+
+        QCOMPARE(availableChangedSpy.count(), 0);
+        QCOMPARE(rowChangedSpy.count(), 0);
+        QCOMPARE(entry.available(), true);
+        QCOMPARE(entry.row(), 1);
+
+        // not found by changes of the nested level
+        source.remove(1);
+        QCOMPARE(entry.available(), false);
+
+        source.insert("D", 1, parent());
+        source.insert("B", 2, parent());
+        source.rename("B", source.index(1, 0, parent()));
+        QCOMPARE(entry.available(), false);
+
+        source.insert("B", 0);
+        QCOMPARE(entry.available(), true);
+        QCOMPARE(entry.row(), 0);
+    }
+
+    // Not supported, content may be outdated until the source is reset
+    void movingRowsBetweenLevelsTest()
+    {
+        TreeModel source({ "A", "B", "C" });
+
+        ModelEntry entry;
+        entry.setProperty("key", "name");
+        entry.setProperty("value", "B");
+        entry.setProperty("sourceModel",
+                          QVariant::fromValue<QAbstractItemModel*>(&source));
+
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(
+                                 "ModelEntry: moving rows between the top level .*"));
+        QVERIFY(source.move(1, {}, 0, source.index(0, 0)));
+
+        // no crash on further changes
+        source.insert("D", 0);
+        source.remove(1);
+        source.remove(0);
+
+        source.reset();
+        QCOMPARE(entry.available(), false);
+        QCOMPARE(entry.row(), -1);
     }
 };
 

@@ -18,8 +18,10 @@
 #include <qtmodelstoolkit/rolesrenamingmodel.h>
 
 #include <qtmodelstoolkit/testing/listmodelwrapper.h>
+#include <qtmodelstoolkit/testing/modelsignalsspy.h>
 #include <qtmodelstoolkit/testing/persistentindexestester.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
+#include <qtmodelstoolkit/testing/treemodel.h>
 
 using namespace qtmt;
 
@@ -2540,6 +2542,38 @@ private slots:
         emit sorted.layoutChanged();
         QCOMPARE(hint(aboutToBeChangedSpy), QAbstractItemModel::NoLayoutChangeHint);
         QCOMPARE(hint(changedSpy), QAbstractItemModel::NoLayoutChangeHint);
+    }
+
+    // Only top-level rows of a tree model are exposed
+    void nestedRowsTest()
+    {
+        TreeModel leftModel({ "A", "B" });
+        TestModel rightModel({{ "name", { "A", "B" }}, { "title", { "t1", "t2" }}});
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("name");
+        QCOMPARE(model.rowCount(), 2);
+
+        ModelSignalsSpy signalsSpy(&model);
+
+        const auto parent = leftModel.index(0, 0);
+
+        for (int i = 0; i < 4; i++)
+            leftModel.insert(QString::number(i), i, parent);
+
+        leftModel.rename("x", leftModel.index(1, 0, parent));
+        leftModel.rename("y", leftModel.index(3, 0, parent));
+        leftModel.remove(0, parent);
+
+        QCOMPARE(signalsSpy.count(), 0);
+
+        // changes of the top level are still handled
+        leftModel.rename("B", leftModel.index(0, 0));
+        QCOMPARE(signalsSpy.count(), 1);
+        QCOMPARE(model.index(0, 0).data(model.roleNames().key("title")), "t2");
     }
 };
 

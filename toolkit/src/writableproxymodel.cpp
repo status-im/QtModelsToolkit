@@ -1045,7 +1045,7 @@ void WritableProxyModel::onSourceDataChanged(const QModelIndex& topLeft, const Q
     if (!sourceModel())
         return;
 
-    if (!topLeft.isValid() || !bottomRight.isValid())
+    if (!topLeft.isValid() || !bottomRight.isValid() || topLeft.parent().isValid())
         return;
 
     if (!dirty())

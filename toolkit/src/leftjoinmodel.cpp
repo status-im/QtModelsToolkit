@@ -333,6 +333,8 @@ void LeftJoinModel::connectLeftModelSignals()
 {
     connect(m_leftModel, &QAbstractItemModel::dataChanged, this,
             [this](auto& topLeft, auto& bottomRight, auto& roles) {
+        if (topLeft.parent().isValid())
+            return;
 
         auto tl = index(topLeft.row());
         auto br = index(bottomRight.row());

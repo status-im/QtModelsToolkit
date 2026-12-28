@@ -383,7 +383,9 @@ void GroupingModel::emitFirstRowChanged(int submodel)
 void GroupingModel::connectSignals(QAbstractItemModel* model)
 {
     connect(model, &QAbstractItemModel::rowsInserted, this,
-            [this, model](const QModelIndex &/*parent*/, int first, int last) {
+            [this, model](const QModelIndex& parent, int first, int last) {
+        if (parent.isValid())
+            return;
 
         Q_ASSERT(first >= 0);
         Q_ASSERT(last >= 0);
@@ -575,7 +577,10 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
     });
 
     connect(model, &QAbstractItemModel::rowsAboutToBeRemoved, this,
-            [this, model](const QModelIndex &/*parent*/, int first, int last) {
+            [this, model](const QModelIndex& parent, int first, int last) {
+        if (parent.isValid())
+            return;
+
         Q_ASSERT(first >= 0);
         Q_ASSERT(last >= 0);
 
@@ -676,8 +681,8 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
     });
 
     connect(model, &QAbstractItemModel::rowsRemoved, this,
-            [this](const QModelIndex &/*parent*/, int first, int last) {
-        if (!m_groupingRole)
+            [this](const QModelIndex& parent, int first, int last) {
+        if (!m_groupingRole || parent.isValid())
             return;
 
         int newSize = m_entries.size() - (last - first + 1);
@@ -719,7 +724,8 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
             const QModelIndex& topLeft, const QModelIndex& bottomRight,
             const auto& roles) {
 
-        if (!topLeft.isValid() || !bottomRight.isValid() || !m_groupingRole)
+        if (!topLeft.isValid() || !bottomRight.isValid() || !m_groupingRole
+                || topLeft.parent().isValid())
             return;
 
         auto sourceFirst = topLeft.row();
@@ -767,12 +773,18 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
                                rolesAligned);
     });
 
-    connect(model, &QAbstractItemModel::rowsAboutToBeMoved, this, [this] {
-        this->beginResetModel();
+    connect(model, &QAbstractItemModel::rowsAboutToBeMoved, this,
+            [this](const QModelIndex& sourceParent, int, int,
+                   const QModelIndex& destinationParent) {
+        if (!sourceParent.isValid() || !destinationParent.isValid())
+            this->beginResetModel();
     });
 
-    connect(model, &QAbstractItemModel::rowsMoved, this, [this] {
-        this->endResetModel();
+    connect(model, &QAbstractItemModel::rowsMoved, this,
+            [this](const QModelIndex& sourceParent, int, int,
+                   const QModelIndex& destinationParent) {
+        if (!sourceParent.isValid() || !destinationParent.isValid())
+            this->endResetModel();
     });
 
     connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this] {

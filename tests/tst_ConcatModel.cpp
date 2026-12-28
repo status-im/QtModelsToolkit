@@ -17,6 +17,7 @@
 #include <qtmodelstoolkit/testing/modelsignalsspy.h>
 #include <qtmodelstoolkit/testing/persistentindexestester.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
+#include <qtmodelstoolkit/testing/treemodel.h>
 
 #include <qqmlsortfilterproxymodel.h>
 #include <filters/valuefilter.h>
@@ -4273,6 +4274,106 @@ private slots:
         emit sorted.layoutChanged({}, QAbstractItemModel::VerticalSortHint);
         QCOMPARE(changedSpy.count(), 3);
         QCOMPARE(hint(changedSpy), QAbstractItemModel::NoLayoutChangeHint);
+    }
+
+    // Only top-level rows of a tree model are exposed
+    void nestedRowsTest()
+    {
+        TreeModel source({ "A", "B", "C" });
+        TreeModel other({ "D" });
+
+        ConcatModel model;
+
+        SourceModel source1, source2;
+        source1.setModel(&source);
+        source2.setModel(&other);
+
+        auto sources = model.sources();
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+        model.componentComplete();
+
+        const auto role = roleForName(model.roleNames(), "name");
+        const auto names = [&model, role] {
+            QStringList names;
+            for (int i = 0; i < model.rowCount(); i++)
+                names << model.index(i, 0).data(role).toString();
+            return names.join("");
+        };
+
+        QAbstractItemModelTester tester(&model);
+        ModelSignalsSpy signalsSpy(&model);
+
+        // changes within the nested level
+        const auto parent = [&source] { return source.index(0, 0); };
+
+        for (int i = 0; i < 6; i++)
+            source.insert(QString::number(i), i, parent());
+
+        source.rename("x", source.index(1, 0, parent()));
+        source.rename("y", source.index(5, 0, parent()));
+        QVERIFY(source.move(0, parent(), 3, parent()));
+        source.remove(1, parent());
+
+        QCOMPARE(signalsSpy.count(), 0);
+        QCOMPARE(names(), "ABCD");
+        QCOMPARE(model.rowCount(model.index(0, 0)), 0);
+
+        // changes of the top level are still handled
+        source.insert("E", 3);
+        source.rename("F", source.index(1, 0));
+        QVERIFY(source.move(0, {}, 3, {}));
+        source.remove(1);
+
+        QCOMPARE(names(), "FAED");
+        QCOMPARE(signalsSpy.rowsInsertedSpy.count(), 1);
+        QCOMPARE(signalsSpy.dataChangedSpy.count(), 1);
+        QCOMPARE(signalsSpy.rowsMovedSpy.count(), 1);
+        QCOMPARE(signalsSpy.rowsRemovedSpy.count(), 1);
+    }
+
+    void movingRowsBetweenLevelsTest()
+    {
+        TreeModel source({ "A", "B", "C" });
+        TreeModel other({ "D" });
+        source.insert("E", 0, source.index(0, 0));
+        source.insert("F", 1, source.index(0, 0));
+
+        ConcatModel model;
+
+        SourceModel source1, source2;
+        source1.setModel(&source);
+        source2.setModel(&other);
+
+        auto sources = model.sources();
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+        model.componentComplete();
+
+        const auto role = roleForName(model.roleNames(), "name");
+        const auto names = [&model, role] {
+            QStringList names;
+            for (int i = 0; i < model.rowCount(); i++)
+                names << model.index(i, 0).data(role).toString();
+            return names.join("");
+        };
+
+        QAbstractItemModelTester tester(&model);
+
+        QVERIFY(source.move(0, source.index(0, 0), 3, {}));
+        QCOMPARE(names(), "ABCED");
+
+        QVERIFY(source.move(0, source.index(0, 0), 4, {}));
+        QCOMPARE(names(), "ABCEFD");
+
+        source.insert("G", 5);
+        QCOMPARE(names(), "ABCEFGD");
+
+        source.remove(5);
+        QCOMPARE(names(), "ABCEFD");
+
+        QVERIFY(source.move(0, {}, 0, source.index(1, 0)));
+        QCOMPARE(names(), "BCEFD");
     }
 };
 

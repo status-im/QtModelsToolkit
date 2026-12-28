@@ -6,6 +6,7 @@ add_library(${PROJECT_NAME}TestLib
     src/modeltestutils.cpp
     src/persistentindexestester.cpp
     src/testmodel.cpp
+    src/treemodel.cpp
 
     include/qtmodelstoolkit/testing/listmodelwrapper.h
     include/qtmodelstoolkit/testing/listmodelwrapper.h
@@ -13,6 +14,7 @@ add_library(${PROJECT_NAME}TestLib
     include/qtmodelstoolkit/testing/modeltestutils.h
     include/qtmodelstoolkit/testing/persistentindexestester.h
     include/qtmodelstoolkit/testing/testmodel.h
+    include/qtmodelstoolkit/testing/treemodel.h
 )
 
 target_link_libraries(${PROJECT_NAME}TestLib PUBLIC
