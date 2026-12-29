@@ -197,6 +197,20 @@ private slots:
         snapshotObject->grabSnapshot(nullptr);
         QTRY_COMPARE(modelDestroyedSpy.count(), 1);
     }
+
+    void onlyExistingPropertiesTest()
+    {
+        SimpleObject object;
+        object.setProperty("dynamicProperty", 1);
+
+        SnapshotObject snapshotObject;
+        snapshotObject.grabSnapshot(&object);
+
+        QCOMPARE(snapshotObject.snapshot().toMap().keys(), QStringList({
+            "boolProperty", "dynamicProperty", "intProperty", "stringProperty",
+            "variantProperty"
+        }));
+    }
 };
 
 QTEST_MAIN(SnapshotObjectTest)
