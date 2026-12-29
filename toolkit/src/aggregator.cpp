@@ -82,25 +82,10 @@ void Aggregator:: connectToModel()
     connect(m_model, &QAbstractItemModel::rowsRemoved, this, &Aggregator::recalculate);
     connect(m_model, &QAbstractItemModel::modelReset, this, &Aggregator::recalculate);
 
-    // Some models (like SFPM) emit layoutAboutToBeChanged/layoutChanged while
-    // removing some rows in the meantime. If the row count is changed, then
-    // aggregation must be recalculated. In most cases, for regular layout
-    // change events it's not necessary to recalculate.
-    connect(m_model, &QAbstractItemModel::layoutAboutToBeChanged, this, [this] {
-        auto model = this->model();
-
-        if (model == nullptr)
-            return;
-
-        m_onLayoutToBeChangedCount = model->rowCount();
-    });
-
-    connect(m_model, &QAbstractItemModel::layoutChanged, this, [this] {
-        auto model = this->model();
-
-        if (model != nullptr && m_onLayoutToBeChangedCount != model->rowCount())
-            this->recalculate();
-    });
+    // The value may depend on the order of rows. Moreover, some models (like SFPM)
+    // add, remove or replace rows within a layout change.
+    connect(m_model, &QAbstractItemModel::rowsMoved, this, &Aggregator::recalculate);
+    connect(m_model, &QAbstractItemModel::layoutChanged, this, &Aggregator::recalculate);
 
     connect(m_model, &QAbstractItemModel::dataChanged, this,
           [this](auto&, auto&, const auto& roles) {

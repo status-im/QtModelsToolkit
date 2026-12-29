@@ -38,8 +38,6 @@ private:
     QPointer<QAbstractItemModel> m_model;
     QVariant m_value;
 
-    int m_onLayoutToBeChangedCount = 0;
-
     void connectToModel();
 };
 

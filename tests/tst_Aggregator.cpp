@@ -1,9 +1,11 @@
+#include <QQmlEngine>
 #include <QTest>
 #include <QSignalSpy>
 
 #include <memory>
 
 #include <qtmodelstoolkit/aggregator.h>
+#include <qtmodelstoolkit/testing/listmodelwrapper.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
 
 using namespace qtmt;
@@ -99,6 +101,7 @@ private slots:
 
         // Test 5 - Layout change, no removals:
         sourceModel.invert();
+        valueChangedSpyCount++;
         QCOMPARE(valueChangedSpy.count(), valueChangedSpyCount);
 
         // Test 6 - Layout change, with removing rows:
@@ -178,6 +181,31 @@ private slots:
         // no notification about destroyed model when already replaced
         QCOMPARE(modelChangedSpy.count(), 1);
         QCOMPARE(aggregator.model(), &sourceModel2);
+    }
+
+    void rowsReplacedOrReorderedTest()
+    {
+        TestModel sourceModel({{ "balance", { 1, 2, 3, 4 }}});
+
+        ChildAggregator aggregator;
+        aggregator.setModel(&sourceModel);
+
+        QSignalSpy valueChangedSpy(&aggregator, &Aggregator::valueChanged);
+
+        // the same number of rows
+        sourceModel.invert();
+        QCOMPARE(valueChangedSpy.count(), 1);
+
+        sourceModel.removeEverySecond();
+        QCOMPARE(valueChangedSpy.count(), 2);
+
+        QQmlEngine engine;
+        ListModelWrapper listModel(engine, R"([{ "balance": 1 }, { "balance": 2 }])");
+        aggregator.setModel(listModel);
+        QCOMPARE(valueChangedSpy.count(), 3);
+
+        listModel.move(0, 1);
+        QCOMPARE(valueChangedSpy.count(), 4);
     }
 };
 
