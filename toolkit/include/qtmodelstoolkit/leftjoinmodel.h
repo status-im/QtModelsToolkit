@@ -58,6 +58,8 @@ private:
                             QAbstractItemModel* model,
                             void (LeftJoinModel::*changedSignal)());
 
+    void trackChanges(QAbstractItemModel* previousModel,
+                      QAbstractItemModel* model, bool& changing);
     void connectInitializationSignals();
     void connectLeftModelSignals();
     void connectRightModelSignals();
@@ -117,9 +119,13 @@ private:
     // was dropped because of a change of the order, otherwise -1.
     int m_rightUniqueKeys = -1;
 
-    // Set between rowsAboutToBe... and corresponding signal of the right model,
-    // when rows can't be remembered
+    // Set between e.g. rowsAboutToBeInserted and rowsInserted of a given model.
+    // Rows of the right model can't be remembered then.
+    bool m_leftModelChanging = false;
     bool m_rightModelChanging = false;
+    bool m_overlapReported = false;
+    QObject m_changesTracker;
+
     QVariantList m_removedKeys;
 
     // proxy's persistent indexes and corresponding left model's rows, kept

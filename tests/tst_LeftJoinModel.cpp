@@ -1,6 +1,10 @@
 #include <QAbstractItemModelTester>
 #include <QDateTime>
+#include <QIdentityProxyModel>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QPoint>
+#include <QQmlEngine>
 #include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTest>
@@ -10,7 +14,9 @@
 
 #include <qtmodelstoolkit/leftjoinmodel.h>
 #include <qtmodelstoolkit/movablemodel.h>
+#include <qtmodelstoolkit/rolesrenamingmodel.h>
 
+#include <qtmodelstoolkit/testing/listmodelwrapper.h>
 #include <qtmodelstoolkit/testing/persistentindexestester.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
 
@@ -19,6 +25,12 @@ using namespace qtmt;
 class TestLeftJoinModel: public QObject
 {
     Q_OBJECT
+
+    QQmlEngine engine;
+
+    static constexpr auto overlapWarning =
+            "LeftJoinModel: left and right models are changing at the same time. "
+            "Models based on the same source model are not supported.";
 
 private slots:
 
@@ -2258,6 +2270,98 @@ private slots:
         QCOMPARE(model.rowCount(), 2);
         QCOMPARE(model.index(1, 0).data(model.roleNames().key("label")), "l2");
         QCOMPARE(model.index(1, 0).data(model.roleNames().key("title")), "t4");
+    }
+
+    void initializationDuringLeftModelChangeTest()
+    {
+        // without roles until the first row is inserted, the right model provides
+        // the row when insertion to the left one is not finished yet
+        ListModelWrapper source(engine);
+
+        RoleRename rename;
+        rename.setFrom("name");
+        rename.setTo("rightName");
+
+        RolesRenamingModel rightModel;
+        auto mapping = rightModel.mapping();
+        mapping.append(&mapping, &rename);
+        rightModel.setSourceModel(source);
+
+        // connected as the second one, so it's notified later
+        QIdentityProxyModel leftModel;
+        leftModel.setSourceModel(source);
+
+        LeftJoinModel model;
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("key");
+
+        QCOMPARE(model.rowCount(), 0);
+        QVERIFY(model.roleNames().isEmpty());
+
+        QSignalSpy resetSpy(&model, &LeftJoinModel::modelReset);
+        QSignalSpy insertSpy(&model, &LeftJoinModel::rowsInserted);
+
+        QTest::ignoreMessage(QtWarningMsg, overlapWarning);
+        source.append(QJsonArray {
+            QJsonObject {{ "key", 1 }, { "name", "n1" }}
+        });
+
+        QCOMPARE(resetSpy.count(), 1);
+        QCOMPARE(insertSpy.count(), 0);
+        QCOMPARE(model.rowCount(), 1);
+
+        const auto roles = model.roleNames();
+        QCOMPARE(model.index(0, 0).data(roles.key("name")), "n1");
+        QCOMPARE(model.index(0, 0).data(roles.key("rightName")), "n1");
+    }
+
+    void overlappingChangesWarningTest()
+    {
+        TestModel source({{ "id", { 1, 2 }}, { "name", { "n1", "n2" }}});
+        TestModel other({{ "id", { 1, 2 }}, { "title", { "t1", "t2" }}});
+
+        RoleRename rename;
+        rename.setFrom("name");
+        rename.setTo("rightName");
+
+        RolesRenamingModel renamed;
+        auto mapping = renamed.mapping();
+        mapping.append(&mapping, &rename);
+        renamed.setSourceModel(&source);
+
+        LeftJoinModel model;
+        model.setLeftModel(&source);
+        model.setRightModel(&other);
+        model.setJoinRole("id");
+
+        int warnings = 0;
+        static int* counter = nullptr;
+        counter = &warnings;
+
+        const auto previousHandler = qInstallMessageHandler(
+                    [](QtMsgType, const QMessageLogContext&, const QString& msg) {
+            if (msg == overlapWarning)
+                (*counter)++;
+        });
+        const auto restoreHandler = qScopeGuard([previousHandler] {
+            qInstallMessageHandler(previousHandler);
+        });
+
+        // independent models
+        source.insert(0, { 3, "n3" });
+        other.insert(0, { 3, "t3" });
+        source.remove(0);
+        other.remove(0);
+        QCOMPARE(warnings, 0);
+
+        // common source, reported once
+        model.setRightModel(&renamed);
+        QCOMPARE(warnings, 0);
+        source.insert(0, { 3, "n3" });
+        QCOMPARE(warnings, 1);
+        source.remove(0);
+        QCOMPARE(warnings, 1);
     }
 };
 

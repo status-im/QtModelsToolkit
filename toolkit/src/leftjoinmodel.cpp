@@ -122,6 +122,12 @@ size_t LeftJoinModel::JoinKey::hash(size_t seed) const
     matches an int from a C++ model. Other values must be of the same type, e.g.
     a number and a string never match. When more rows of the right model match,
     the first one is used.
+
+    \note The models must not be based on the same source model, also when it's
+    used via proxies, e.g. as two differently filtered models. Changes of both
+    models overlap then, which leads to wrong notifications and joined values. A
+    warning is printed when such changes are detected, but it's not always
+    possible.
 */
 LeftJoinModel::LeftJoinModel(QObject* parent)
     : QAbstractListModel{parent}
@@ -130,6 +136,11 @@ LeftJoinModel::LeftJoinModel(QObject* parent)
 
 void LeftJoinModel::initializeIfReady(bool reset)
 {
+    // Rows of the left model can't be exposed in the middle of a change,
+    // initialization is done when it's finished.
+    if (m_leftModelChanging)
+        return;
+
     if (m_leftModel && m_rightModel && !m_joinRole.isEmpty()
             && !m_leftModel->roleNames().empty()
             && !m_rightModel->roleNames().empty())
@@ -260,8 +271,54 @@ void LeftJoinModel::connectInitializationSignals()
 
         connect(model, &QAbstractItemModel::modelReset, this, tryInitialize);
         connect(model, &QAbstractItemModel::rowsInserted, this, tryInitialize);
+        connect(model, &QAbstractItemModel::rowsRemoved, this, tryInitialize);
+        connect(model, &QAbstractItemModel::rowsMoved, this, tryInitialize);
         connect(model, &QAbstractItemModel::layoutChanged, this, tryInitialize);
     }
+}
+
+/*
+    Keeps the flags telling if the source models are in the middle of a change of
+    rows. Connected before all other handlers and for the whole time the model is
+    in use, therefore a separate receiver is used.
+*/
+void LeftJoinModel::trackChanges(QAbstractItemModel* previousModel,
+                                 QAbstractItemModel* model, bool& changing)
+{
+    changing = false;
+
+    if (previousModel)
+        disconnect(previousModel, nullptr, &m_changesTracker, nullptr);
+
+    if (model == nullptr)
+        return;
+
+    const auto begin = [this, &changing] {
+        changing = true;
+
+        if (m_leftModelChanging && m_rightModelChanging && !m_overlapReported) {
+            m_overlapReported = true;
+            qWarning("LeftJoinModel: left and right models are changing at the "
+                     "same time. Models based on the same source model are not "
+                     "supported.");
+        }
+    };
+    const auto end = [&changing] { changing = false; };
+
+    using Model = QAbstractItemModel;
+    const auto receiver = &m_changesTracker;
+
+    connect(model, &Model::rowsAboutToBeInserted, receiver, begin);
+    connect(model, &Model::rowsAboutToBeRemoved, receiver, begin);
+    connect(model, &Model::rowsAboutToBeMoved, receiver, begin);
+    connect(model, &Model::layoutAboutToBeChanged, receiver, begin);
+    connect(model, &Model::modelAboutToBeReset, receiver, begin);
+
+    connect(model, &Model::rowsInserted, receiver, end);
+    connect(model, &Model::rowsRemoved, receiver, end);
+    connect(model, &Model::rowsMoved, receiver, end);
+    connect(model, &Model::layoutChanged, receiver, end);
+    connect(model, &Model::modelReset, receiver, end);
 }
 
 void LeftJoinModel::connectLeftModelSignals()
@@ -349,8 +406,6 @@ void LeftJoinModel::connectLeftModelSignals()
 
 void LeftJoinModel::connectRightModelSignals()
 {
-    const auto beginChange = [this] { m_rightModelChanging = true; };
-
     connect(m_rightModel, &QAbstractItemModel::dataChanged, this,
             [this](auto& topLeft, auto& bottomRight, auto& roles) {
         if (topLeft.parent().isValid())
@@ -380,13 +435,8 @@ void LeftJoinModel::connectRightModelSignals()
                               rolesTranslated);
     });
 
-    connect(m_rightModel, &QAbstractItemModel::rowsAboutToBeInserted, this,
-            beginChange);
-
     connect(m_rightModel, &QAbstractItemModel::rowsInserted, this,
             [this](const QModelIndex& parent, int first, int last) {
-        m_rightModelChanging = false;
-
         if (parent.isValid())
             return;
 
@@ -406,8 +456,6 @@ void LeftJoinModel::connectRightModelSignals()
             [this](const QModelIndex& parent, int first, int last) {
         if (!parent.isValid())
             m_removedKeys = rightKeys(first, last);
-
-        m_rightModelChanging = true;
     });
 
     connect(m_rightModel, &QAbstractItemModel::rowsRemoved, this, [this] {
@@ -415,14 +463,11 @@ void LeftJoinModel::connectRightModelSignals()
         emitJoinedRowsChanged(std::exchange(m_removedKeys, {}), m_joinedRoles);
     });
 
-    connect(m_rightModel, &QAbstractItemModel::rowsAboutToBeMoved, this, beginChange);
     connect(m_rightModel, &QAbstractItemModel::rowsMoved, this,
             &LeftJoinModel::onRightModelReordered);
-    connect(m_rightModel, &QAbstractItemModel::layoutAboutToBeChanged, this, beginChange);
     connect(m_rightModel, &QAbstractItemModel::layoutChanged, this,
             &LeftJoinModel::onRightModelLayoutChanged);
 
-    connect(m_rightModel, &QAbstractItemModel::modelAboutToBeReset, this, beginChange);
     connect(m_rightModel, &QAbstractItemModel::modelAboutToBeReset, this,
             &LeftJoinModel::beginResetModel);
 
@@ -553,7 +598,6 @@ void LeftJoinModel::clearRightIndex()
     m_rightIndex.clear();
     m_rightIndexValid = false;
     m_rightUniqueKeys = -1;
-    m_rightModelChanging = false;
 }
 
 int LeftJoinModel::findRightRow(const QVariant& value) const
@@ -651,6 +695,7 @@ void LeftJoinModel::setLeftModel(QAbstractItemModel* model)
     if (m_leftModel)
         disconnect(m_leftModel, nullptr, this, nullptr);
 
+    trackChanges(m_leftModel, model, m_leftModelChanging);
     replaceSourceModel(m_leftModel, model, &LeftJoinModel::leftModelChanged);
 }
 
@@ -708,6 +753,8 @@ void LeftJoinModel::setRightModel(QAbstractItemModel* model)
 
     if (m_rightModel)
         disconnect(m_rightModel, nullptr, this, nullptr);
+
+    trackChanges(m_rightModel, model, m_rightModelChanging);
 
     if (m_initialized &&
             (model == nullptr || model->roleNames() == m_rightRoleNames)) {
