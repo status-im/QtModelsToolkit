@@ -12,6 +12,77 @@ QtObject {
                 { title: "Expected roles", file: "ConcatModelExpectedRoles" },
                 { title: "One source many times", file: "ConcatModelSharedSource" }
             ]
+        },
+        {
+            group: "Proxy models",
+            name: "GroupingModel",
+            examples: [
+                { title: "Grouping by a role", file: "GroupingModelBasics" },
+                { title: "Filtered source", file: "GroupingModelFiltering" }
+            ]
+        },
+        {
+            group: "Proxy models",
+            name: "KeySetFilterModel",
+            examples: [
+                { title: "Selecting keys", file: "KeySetFilterModelBasics" },
+                { title: "Swapping sets of keys", file: "KeySetFilterModelSwapping" }
+            ]
+        },
+        {
+            group: "Proxy models",
+            name: "LeftJoinModel",
+            examples: [
+                { title: "Joining two models", file: "LeftJoinModelBasics" },
+                { title: "Choosing joined roles", file: "LeftJoinModelRolesToJoin" }
+            ]
+        },
+        {
+            group: "Proxy models",
+            name: "MovableModel",
+            examples: [
+                { title: "Custom order", file: "MovableModelBasics" },
+                { title: "Saving the order", file: "MovableModelSavingOrder" }
+            ]
+        },
+        {
+            group: "Proxy models",
+            name: "ObjectProxyModel",
+            examples: [
+                { title: "Computed roles", file: "ObjectProxyModelBasics" },
+                { title: "Transforming submodels", file: "ObjectProxyModelSubmodels" }
+            ]
+        },
+        {
+            group: "Proxy models",
+            name: "ReverseProxyModel",
+            examples: [
+                { title: "Reversed order", file: "ReverseProxyModelBasics" }
+            ]
+        },
+        {
+            group: "Proxy models",
+            name: "RolesOverlayModel",
+            examples: [
+                { title: "Values bound to keys", file: "RolesOverlayModelBasics" },
+                { title: "Sorting and restoring", file: "RolesOverlayModelSorting" }
+            ]
+        },
+        {
+            group: "Proxy models",
+            name: "RolesRenamingModel",
+            examples: [
+                { title: "Renaming roles", file: "RolesRenamingModelBasics" }
+            ]
+        },
+        {
+            group: "Proxy models",
+            name: "WritableProxyModel",
+            examples: [
+                { title: "Editing and saving", file: "WritableProxyModelEditing" },
+                { title: "Removals in the source", file: "WritableProxyModelRemovals" },
+                { title: "Replacing the source", file: "WritableProxyModelReplacing" }
+            ]
         }
     ]
 }

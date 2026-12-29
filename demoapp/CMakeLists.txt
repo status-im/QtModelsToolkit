@@ -48,6 +48,23 @@ qt_add_qml_module(demo-app
     examples/ConcatModelBasics.qml
     examples/ConcatModelExpectedRoles.qml
     examples/ConcatModelSharedSource.qml
+    examples/GroupingModelBasics.qml
+    examples/GroupingModelFiltering.qml
+    examples/KeySetFilterModelBasics.qml
+    examples/KeySetFilterModelSwapping.qml
+    examples/LeftJoinModelBasics.qml
+    examples/LeftJoinModelRolesToJoin.qml
+    examples/MovableModelBasics.qml
+    examples/MovableModelSavingOrder.qml
+    examples/ObjectProxyModelBasics.qml
+    examples/ObjectProxyModelSubmodels.qml
+    examples/ReverseProxyModelBasics.qml
+    examples/RolesOverlayModelBasics.qml
+    examples/RolesOverlayModelSorting.qml
+    examples/RolesRenamingModelBasics.qml
+    examples/WritableProxyModelEditing.qml
+    examples/WritableProxyModelRemovals.qml
+    examples/WritableProxyModelReplacing.qml
 )
 
 # headers of the registered types are included by the generated code
