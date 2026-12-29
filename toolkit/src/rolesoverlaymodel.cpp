@@ -67,7 +67,8 @@ void RolesOverlayModel::setKeyRole(const QString& keyRole)
 /*!
     \qmlproperty object RolesOverlayModel::defaults
 
-    Map of the overlay role names to their default values.
+    Map of the overlay role names to their default values. Setting a different map
+    resets the model and drops all values stored via \l set.
 */
 const QVariantMap& RolesOverlayModel::defaults() const
 {
