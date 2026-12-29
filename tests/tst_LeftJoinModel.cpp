@@ -2111,6 +2111,59 @@ private slots:
             }
         }
     }
+
+    void rightModelRowsReplacedWithinLayoutChangeTest()
+    {
+        TestModel leftModel({{ "id", { 1, 2, 3 }}});
+
+        // replaces the last row, the number of rows remains the same
+        struct RightModel : TestModel
+        {
+            using TestModel::TestModel;
+            int offset = 0;
+
+            int rowCount(const QModelIndex& parent = {}) const override
+            {
+                return parent.isValid() ? 0 : 2;
+            }
+
+            QVariant data(const QModelIndex& index, int role) const override
+            {
+                return TestModel::data(createIndex(index.row() * (offset + 1), 0), role);
+            }
+
+            void setOffset(int newOffset)
+            {
+                emit layoutAboutToBeChanged();
+                offset = newOffset;
+                emit layoutChanged();
+            }
+        } rightModel({{ "id", { 1, 2, 3 }}, { "title", { "t1", "t2", "t3" }}});
+
+        LeftJoinModel model;
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("id");
+
+        const auto titles = [&model] {
+            QStringList titles;
+            for (int i = 0; i < model.rowCount(); i++)
+                titles << model.index(i, 0).data(model.roleNames().key("title")).toString();
+            return titles;
+        };
+
+        QCOMPARE(titles(), QStringList({ "t1", "t2", "" }));
+
+        QSignalSpy dataChangedSpy(&model, &LeftJoinModel::dataChanged);
+
+        rightModel.setOffset(1);
+        QCOMPARE(dataChangedSpy.count(), 1);
+        QCOMPARE(titles(), QStringList({ "t1", "", "t3" }));
+
+        // nothing changed
+        rightModel.setOffset(1);
+        QCOMPARE(dataChangedSpy.count(), 1);
+    }
 };
 
 QTEST_MAIN(TestLeftJoinModel)

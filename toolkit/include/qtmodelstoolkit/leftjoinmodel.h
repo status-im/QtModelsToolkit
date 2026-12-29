@@ -62,6 +62,7 @@ private:
     void connectLeftModelSignals();
     void connectRightModelSignals();
     void onRightModelReordered();
+    void onRightModelLayoutChanged();
     void onSourceModelReset();
 
     // Value of the join role. Numbers are equal regardless of their type, other

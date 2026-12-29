@@ -419,7 +419,7 @@ void LeftJoinModel::connectRightModelSignals()
             &LeftJoinModel::onRightModelReordered);
     connect(m_rightModel, &QAbstractItemModel::layoutAboutToBeChanged, this, beginChange);
     connect(m_rightModel, &QAbstractItemModel::layoutChanged, this,
-            &LeftJoinModel::onRightModelReordered);
+            &LeftJoinModel::onRightModelLayoutChanged);
 
     connect(m_rightModel, &QAbstractItemModel::modelAboutToBeReset, this, beginChange);
     connect(m_rightModel, &QAbstractItemModel::modelAboutToBeReset, this,
@@ -485,8 +485,7 @@ void LeftJoinModel::addToRightIndex(int first, int last) const
 
 /*
     The first matching row is used, so joined values depend on the order of rows
-    if keys are not unique. They may also change if rows were added or removed
-    within a layout change. If it's not known, they are assumed to be changed.
+    if keys are not unique. If it's not known, they are assumed to be changed.
 */
 void LeftJoinModel::onRightModelReordered()
 {
@@ -499,6 +498,35 @@ void LeftJoinModel::onRightModelReordered()
         m_rightUniqueKeys = uniqueKeys;
     else
         emitAllRowsChanged(m_joinedRoles);
+}
+
+/*
+    Some models, e.g. SortFilterProxyModel, add, remove or replace rows within a
+    layout change. Joined values are the same only if keys are unique and none of
+    them is new.
+*/
+void LeftJoinModel::onRightModelLayoutChanged()
+{
+    const auto wasIndexed = m_rightIndexValid;
+    const auto previousIndex = m_rightIndex;
+
+    clearRightIndex();
+
+    if (wasIndexed) {
+        const auto count = m_rightModel->rowCount();
+
+        addToRightIndex(0, count - 1);
+        m_rightIndexValid = true;
+
+        if (previousIndex.size() == count && m_rightIndex.size() == count
+                && std::all_of(m_rightIndex.keyBegin(), m_rightIndex.keyEnd(),
+                               [&previousIndex](const JoinKey& key) {
+                                   return previousIndex.contains(key);
+                               }))
+            return;
+    }
+
+    emitAllRowsChanged(m_joinedRoles);
 }
 
 void LeftJoinModel::clearRightIndex()
