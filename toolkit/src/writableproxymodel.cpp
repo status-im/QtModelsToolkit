@@ -39,6 +39,19 @@ namespace qtmt {
     \endlist
 */
 
+namespace {
+
+// Takes parents provided by signals about layout changes, no parents means that
+// the whole model is affected.
+bool affectsTopLevel(const QList<QPersistentModelIndex>& parents)
+{
+    return parents.isEmpty()
+            || std::any_of(parents.begin(), parents.end(),
+                           [](const auto& parent) { return !parent.isValid(); });
+}
+
+} // unnamed namespace
+
 template <typename T>
 using IndexedValues = QHash<T /*key*/, QMap<int/*role*/, QVariant/*value*/>>;
 
@@ -1177,7 +1190,7 @@ void WritableProxyModel::onRowsMoved(const QModelIndex& sourceParent, int /*sour
 
 void WritableProxyModel::onLayoutAboutToBeChanged(const QList<QPersistentModelIndex>& sourceParents, QAbstractItemModel::LayoutChangeHint /*hint*/)
 {
-    if (!sourceParents.isEmpty())
+    if (!affectsTopLevel(sourceParents))
         return;
 
     emit layoutAboutToBeChanged();
@@ -1185,8 +1198,11 @@ void WritableProxyModel::onLayoutAboutToBeChanged(const QList<QPersistentModelIn
     d->storePersitentIndexes();
 }
 
-void WritableProxyModel::onLayoutChanged(const QList<QPersistentModelIndex>& /*sourceParents*/, QAbstractItemModel::LayoutChangeHint /*hint*/)
+void WritableProxyModel::onLayoutChanged(const QList<QPersistentModelIndex>& sourceParents, QAbstractItemModel::LayoutChangeHint /*hint*/)
 {
+    if (!affectsTopLevel(sourceParents))
+        return;
+
     d->createProxyToSourceRowMap();
     d->updatePersistentIndexes();
 

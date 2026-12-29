@@ -1,6 +1,7 @@
 #include <QAbstractItemModelTester>
 #include <QAbstractListModel>
 #include <QSignalSpy>
+#include <QSortFilterProxyModel>
 #include <QTest>
 
 #include <numeric>
@@ -1849,6 +1850,35 @@ private slots:
         // no roles specified, everything might have changed
         emit source.dataChanged(source.index(0, 0), source.index(4, 0));
         QCOMPARE(changedRanges(), (Ranges {{ 0, 4 }}));
+    }
+
+    void layoutChangeOfNotifiedParentsTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3 }}, { "name", { "a", "b", "c" }}
+        });
+
+        // unlike sort(), re-sorting triggered by dataChanged is notified by
+        // QSortFilterProxyModel with the root index as the changed parent
+        QSortFilterProxyModel sorted;
+        sorted.setSourceModel(&source);
+        sorted.setSortRole(1);
+        sorted.sort(0);
+
+        WritableProxyModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setSourceModel(&sorted);
+
+        QSignalSpy aboutToBeChangedSpy(&model, &QAbstractItemModel::layoutAboutToBeChanged);
+        QSignalSpy changedSpy(&model, &QAbstractItemModel::layoutChanged);
+        const QPersistentModelIndex index = model.index(0, 0);
+
+        source.update(0, 1, "z");
+
+        QCOMPARE(aboutToBeChangedSpy.count(), 1);
+        QCOMPARE(changedSpy.count(), 1);
+        QCOMPARE(index.row(), 2);
+        QCOMPARE(index.data(0), 1);
     }
 };
 
