@@ -29,6 +29,7 @@ void MovableModel::setSourceModel(QAbstractItemModel* sourceModel)
         disconnect(m_sourceModel, nullptr, this, nullptr);
 
     m_sourceModel = sourceModel;
+    m_rowsChanging = false;
     syncOrderInternal();
     emit sourceModelChanged();
 
@@ -142,9 +143,6 @@ void MovableModel::desyncOrderInternal()
 
         connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
                 &MovableModel::sourceRowsAboutToBeRemoved);
-
-        connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this,
-                &MovableModel::sourceRowsRemoved);
 
         connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
                 &MovableModel::desyncedSourceLayoutChanged);
@@ -397,8 +395,6 @@ void MovableModel::sourceRowsAboutToBeRemoved(const QModelIndex& parent,
     Q_ASSERT(!parent.isValid());
     Q_ASSERT(!m_synced);
 
-    m_rowsChanging = true; // until the source removes the rows
-
     std::vector<int> indicesToRemove;
     indicesToRemove.reserve(last - first + 1);
 
@@ -410,11 +406,6 @@ void MovableModel::sourceRowsAboutToBeRemoved(const QModelIndex& parent,
     }
 
     removeScatteredRows(indicesToRemove);
-}
-
-void MovableModel::sourceRowsRemoved()
-{
-    m_rowsChanging = false;
 }
 
 /*
@@ -534,6 +525,20 @@ void MovableModel::connectSignalsForSyncedState()
     if (m_sourceModel == nullptr)
         return;
 
+    // Connected first, to be up to date when the proxy notifies about changes.
+    // Used also in the desynced state.
+    const auto begin = [this] { m_rowsChanging = true; };
+    const auto end = [this] { m_rowsChanging = false; };
+
+    connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeInserted, this, begin);
+    connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this, end);
+    connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this, begin);
+    connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this, end);
+    connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeMoved, this, begin);
+    connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this, end);
+    connect(m_sourceModel, &QAbstractItemModel::layoutAboutToBeChanged, this, begin);
+    connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this, end);
+
     connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeInserted, this,
             &MovableModel::beginInsertRows);
 
@@ -589,9 +594,6 @@ void MovableModel::connectSignalsForSyncedState()
 
     disconnect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
             &MovableModel::sourceRowsAboutToBeRemoved);
-
-    disconnect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this,
-            &MovableModel::sourceRowsRemoved);
 
     disconnect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
             &MovableModel::desyncedSourceLayoutChanged);

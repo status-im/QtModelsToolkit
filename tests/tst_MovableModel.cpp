@@ -1442,6 +1442,69 @@ private slots:
         QCOMPARE(signalsSpy.rowsAboutToBeRemovedSpy.at(0).at(2), 5);
         QCOMPARE(signalsSpy.rowsRemovedSpy.count(), 1);
     }
+
+    void reorderingWhileSourceIsChangingTest_data()
+    {
+        QTest::addColumn<bool>("synced");
+
+        QTest::newRow("synced") << true;
+        QTest::newRow("desynced") << false;
+    }
+
+    void reorderingWhileSourceIsChangingTest()
+    {
+        QFETCH(bool, synced);
+
+        QQmlEngine engine;
+        ListModelWrapper source(engine, R"([
+            { "name": "A" }, { "name": "B" }, { "name": "C" }
+        ])");
+
+        MovableModel model;
+        model.setSourceModel(source);
+
+        if (!synced)
+            model.desyncOrder();
+
+        const auto reorder = [&model, synced] {
+            const auto method = synced ? "move" : "syncOrder";
+            QTest::ignoreMessage(QtWarningMsg, QRegularExpression(
+                    QStringLiteral("MovableModel: %1\\(\\) cannot be called .*").arg(method)));
+
+            if (synced)
+                model.move(0, 1);
+            else
+                model.syncOrder();
+        };
+
+        const auto names = [&model] {
+            const auto nameRole = model.roleNames().key("name");
+            QString names;
+            for (int i = 0; i < model.rowCount(); i++)
+                names += model.index(i, 0).data(nameRole).toString();
+            return names;
+        };
+
+        const auto sourceModel = source.model();
+        connect(sourceModel, &QAbstractItemModel::rowsAboutToBeInserted, &model, reorder);
+        connect(sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, &model, reorder);
+        connect(sourceModel, &QAbstractItemModel::rowsAboutToBeMoved, &model, reorder);
+
+        source.append(QJsonArray { QJsonObject {{ "name", "D" }}});
+        QCOMPARE(names(), "ABCD");
+
+        source.remove(0);
+        QCOMPARE(names(), "BCD");
+
+        source.move(0, 2);
+        QCOMPARE(names(), synced ? "CDB" : "BCD");
+        QCOMPARE(model.synced(), synced);
+
+        // allowed again
+        model.syncOrder();
+        model.move(0, 1);
+        QCOMPARE(names(), "DCB");
+    }
 };
 
 QTEST_MAIN(TestMovableModel)
