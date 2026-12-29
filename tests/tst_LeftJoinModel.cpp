@@ -2217,6 +2217,48 @@ private slots:
         QCOMPARE(model.roleNames().size(), 3);
         QCOMPARE(model.index(1, 0).data(model.roleNames().key("title")), "t2");
     }
+
+    void leftModelResetWithoutRightModelTest()
+    {
+        TestModel leftModel({{ "id", { 1, 2 }}, { "name", { "n1", "n2" }}});
+        auto rightModel = std::make_unique<TestModel>(
+            QList<QPair<QString, QVariantList>> {
+                { "id", { 1, 2 }}, { "title", { "t1", "t2" }}
+            });
+        TestModel rightModel2({{ "id", { 1, 2 }}, { "title", { "t3", "t4" }}});
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setLeftModel(&leftModel);
+        model.setRightModel(rightModel.get());
+        model.setJoinRole("id");
+
+        const auto roleNames = model.roleNames();
+        const auto titleRole = roleNames.key("title");
+
+        // rows of the left model remain
+        rightModel.reset();
+        QCOMPARE(model.rowCount(), 2);
+
+        leftModel.reset({{ "id", { 1, 2, 3 }}, { "name", { "n1", "n2", "n3" }}});
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.roleNames(), roleNames);
+        QCOMPARE(model.index(2, 0).data(roleNames.key("name")), "n3");
+        QCOMPARE(model.index(0, 0).data(titleRole), {});
+
+        model.setRightModel(&rightModel2);
+        QCOMPARE(model.index(0, 0).data(titleRole), "t3");
+
+        // different roles
+        model.setRightModel(nullptr);
+        leftModel.reset({{ "id", { 1, 2 }}, { "label", { "l1", "l2" }}});
+        QCOMPARE(model.rowCount(), 0);
+
+        model.setRightModel(&rightModel2);
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.index(1, 0).data(model.roleNames().key("label")), "l2");
+        QCOMPARE(model.index(1, 0).data(model.roleNames().key("title")), "t4");
+    }
 };
 
 QTEST_MAIN(TestLeftJoinModel)

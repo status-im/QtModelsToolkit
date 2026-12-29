@@ -432,6 +432,13 @@ void LeftJoinModel::connectRightModelSignals()
 
 void LeftJoinModel::onSourceModelReset()
 {
+    // The right model was removed after initialization, rows of the left one are
+    // still exposed.
+    if (m_initialized && m_rightModel == nullptr && hasLeftModelRoles()) {
+        endResetModel();
+        return;
+    }
+
     m_initialized = false;
     m_roleNames = {};
     clearRightIndex();
@@ -445,6 +452,17 @@ void LeftJoinModel::onSourceModelReset()
     }
 
     endResetModel();
+}
+
+// Checks if roles of the left model are the same as during the initialization
+bool LeftJoinModel::hasLeftModelRoles() const
+{
+    auto roleNames = m_roleNames;
+
+    for (const auto role : m_joinedRoles)
+        roleNames.remove(role);
+
+    return roleNames == m_leftModel->roleNames();
 }
 
 QVariant LeftJoinModel::data(const QModelIndex& index, int role) const
