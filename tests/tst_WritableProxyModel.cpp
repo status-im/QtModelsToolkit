@@ -1671,6 +1671,33 @@ private slots:
 
         delete model;
     }
+
+    void editedItemsWhenRowsAreInsertedAndRemovedTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3, 4 }}, { "name", { "a", "b", "c", "d" }}
+        });
+
+        WritableProxyModel model;
+        model.setSourceModel(&source);
+
+        QVERIFY(model.remove(0));
+        QVERIFY(model.set(0, {{ "name", "b2" }}));
+
+        const QVariantList expected { QVariantMap {{ "id", 2 }, { "name", "b2" }} };
+        QCOMPARE(model.getEditedItems(), expected);
+
+        QVERIFY(model.insert(0, {{ "id", 5 }, { "name", "e" }}));
+        QVERIFY(model.insert(0, {{ "id", 6 }, { "name", "f" }}));
+        QCOMPARE(model.getEditedItems(), expected);
+
+        // edited and then removed
+        QVERIFY(model.set(3, {{ "name", "c2" }}));
+        QCOMPARE(model.getEditedItems().size(), 2);
+        QVERIFY(model.remove(3));
+        QCOMPARE(model.getEditedItems(), expected);
+        QCOMPARE(model.getRemovedItems().size(), 2);
+    }
 };
 
 QTEST_MAIN(TestWritableProxyModel)

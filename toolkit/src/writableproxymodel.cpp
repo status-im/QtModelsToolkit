@@ -588,10 +588,11 @@ QVariantList WritableProxyModel::getEditedItems() const
 
     for (auto iter = d->cache.begin(); iter != d->cache.end(); ++iter)
     {
-        auto index = iter.key();
+        // invalid also for rows removed in the proxy after editing
+        const auto index = mapFromSource(iter.key());
         if (!index.isValid())
             continue;
-            
+
         auto data = itemData(index);
         QVariantMap rowMap;
         for (auto it = data.begin(); it != data.end(); ++it)
