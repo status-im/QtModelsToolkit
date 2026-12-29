@@ -1698,6 +1698,79 @@ private slots:
         QCOMPARE(model.getEditedItems(), expected);
         QCOMPARE(model.getRemovedItems().size(), 2);
     }
+
+    void manySourceRowsRemovedWhenSomeAreEditedTest_data()
+    {
+        QTest::addColumn<QList<int>>("editedRows");
+        QTest::addColumn<int>("first");
+        QTest::addColumn<int>("count");
+        QTest::addColumn<QStringList>("expected");
+
+        QTest::newRow("first") << QList<int> { 0 } << 0 << 5
+                               << QStringList { "a*" };
+        QTest::newRow("second") << QList<int> { 1 } << 0 << 5
+                                << QStringList { "b*" };
+        QTest::newRow("middle") << QList<int> { 2 } << 0 << 5
+                                << QStringList { "c*" };
+        QTest::newRow("last") << QList<int> { 4 } << 0 << 5
+                              << QStringList { "e*" };
+        QTest::newRow("two") << QList<int> { 1, 3 } << 0 << 5
+                             << QStringList { "b*", "d*" };
+        QTest::newRow("all") << QList<int> { 0, 1, 2, 3, 4 } << 0 << 5
+                             << QStringList { "a*", "b*", "c*", "d*", "e*" };
+        QTest::newRow("not all removed") << QList<int> { 2 } << 1 << 3
+                                         << QStringList { "a", "c*", "e" };
+    }
+
+    void manySourceRowsRemovedWhenSomeAreEditedTest()
+    {
+        QFETCH(QList<int>, editedRows);
+        QFETCH(int, first);
+        QFETCH(int, count);
+        QFETCH(QStringList, expected);
+
+        TestSourceModel source({{ "name", { "a", "b", "c", "d", "e" }}});
+
+        WritableProxyModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setSourceModel(&source);
+
+        for (int row : editedRows) {
+            const auto index = model.index(row, 0);
+            QVERIFY(model.setData(index, index.data(0).toString() + "*", 0));
+        }
+
+        const auto names = [&model] {
+            QStringList result;
+
+            for (int i = 0; i < model.rowCount(); i++)
+                result << model.index(i, 0).data(0).toString();
+
+            return result;
+        };
+
+        // content restored only from the signals must be always up to date
+        auto restored = names();
+
+        connect(&model, &QAbstractItemModel::rowsRemoved, &model,
+                [&](const QModelIndex&, int first, int last) {
+            restored.remove(first, last - first + 1);
+            QCOMPARE(names(), restored);
+        });
+
+        QSignalSpy insertedSpy(&model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+
+        source.remove(first, count);
+
+        QCOMPARE(names(), expected);
+        QCOMPARE(restored, expected);
+        QCOMPARE(insertedSpy.count(), 0);
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(model.getRemovedItems().size(), 0);
+        QCOMPARE(model.getInsertedItems().size(), editedRows.size());
+        QCOMPARE(model.dirty(), true);
+    }
 };
 
 QTEST_MAIN(TestWritableProxyModel)

@@ -335,6 +335,9 @@ void WritableProxyModelPrivate::moveFromCacheToInserted(const QModelIndex& sourc
         proxyIndex.value()[role] = q.sourceModel()->data(sourceIndex, role);
     }
 
+    // the inserted row replaces the source one, it cannot be counted twice until
+    // it's removed from the source
+    removedRows.insert(sourceIndex);
     proxyToSourceRowMapping[keptIndex.row()] = -1;
 }
 
@@ -1101,11 +1104,12 @@ void WritableProxyModel::onRowsAboutToBeRemoved(const QModelIndex& parent, int s
             d->moveFromCacheToInserted(sourceIndex);
     }
 
-    auto sourceRemoveRanges = d->sourceRowRangesBetween(start, end);
-    for (auto& sourceRemoveRange : sourceRemoveRanges)
+    // starting from the end, to not change positions of the remaining ranges
+    const auto sourceRemoveRanges = d->sourceRowRangesBetween(start, end);
+    for (auto iter = sourceRemoveRanges.rbegin(); iter != sourceRemoveRanges.rend(); ++iter)
     {
-        auto proxyStart = sourceRemoveRange.first;
-        auto proxyEnd = sourceRemoveRange.second;
+        auto proxyStart = iter->first;
+        auto proxyEnd = iter->second;
         if (proxyStart == -1 || proxyEnd == -1)
             continue;
 
