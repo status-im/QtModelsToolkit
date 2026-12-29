@@ -2164,6 +2164,59 @@ private slots:
         rightModel.setOffset(1);
         QCOMPARE(dataChangedSpy.count(), 1);
     }
+
+    void rowsAndRolesProvidedByLayoutChangeTest_data()
+    {
+        QTest::addColumn<bool>("left");
+
+        QTest::newRow("left") << true;
+        QTest::newRow("right") << false;
+    }
+
+    // SortFilterProxyModel provides rows this way when it's completed
+    void rowsAndRolesProvidedByLayoutChangeTest()
+    {
+        QFETCH(bool, left);
+
+        struct Model : TestModel
+        {
+            using TestModel::TestModel;
+            bool ready = true;
+
+            int rowCount(const QModelIndex& parent = {}) const override
+            {
+                return ready ? TestModel::rowCount(parent) : 0;
+            }
+
+            QHash<int, QByteArray> roleNames() const override
+            {
+                return ready ? TestModel::roleNames() : QHash<int, QByteArray>();
+            }
+        };
+
+        Model leftModel({{ "id", { 1, 2 }}, { "name", { "n1", "n2" }}});
+        Model rightModel({{ "id", { 1, 2 }}, { "title", { "t1", "t2" }}});
+
+        auto& lateModel = left ? leftModel : rightModel;
+        lateModel.ready = false;
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("id");
+
+        QCOMPARE(model.rowCount(), 0);
+        QVERIFY(model.roleNames().isEmpty());
+
+        emit lateModel.layoutAboutToBeChanged();
+        lateModel.ready = true;
+        emit lateModel.layoutChanged();
+
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.roleNames().size(), 3);
+        QCOMPARE(model.index(1, 0).data(model.roleNames().key("title")), "t2");
+    }
 };
 
 QTEST_MAIN(TestLeftJoinModel)

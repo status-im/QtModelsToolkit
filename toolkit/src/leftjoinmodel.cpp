@@ -260,6 +260,7 @@ void LeftJoinModel::connectInitializationSignals()
 
         connect(model, &QAbstractItemModel::modelReset, this, tryInitialize);
         connect(model, &QAbstractItemModel::rowsInserted, this, tryInitialize);
+        connect(model, &QAbstractItemModel::layoutChanged, this, tryInitialize);
     }
 }
 
