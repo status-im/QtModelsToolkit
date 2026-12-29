@@ -102,6 +102,19 @@ public:
         return true;
     }
 
+    // sets values of many rows and roles, notifies with a single dataChanged
+    void update(int first, const QMap<int, QVariantList>& values)
+    {
+        const auto count = values.first().size();
+
+        for (auto it = values.begin(); it != values.end(); ++it)
+            for (int i = 0; i < count; i++)
+                m_data[it.key()].second[first + i] = it.value().at(i);
+
+        emit dataChanged(index(first, 0), index(first + count - 1, 0),
+                         values.keys());
+    }
+
     void insert(int index, QVariantList row)
     {
         beginInsertRows(QModelIndex{}, index, index);
@@ -1770,6 +1783,72 @@ private slots:
         QCOMPARE(model.getRemovedItems().size(), 0);
         QCOMPARE(model.getInsertedItems().size(), editedRows.size());
         QCOMPARE(model.dirty(), true);
+    }
+
+    void sourceDataChangesWhenProxyIsModifiedTest()
+    {
+        using Ranges = QList<std::pair<int, int>>;
+
+        TestSourceModel source({
+            { "name", { "a", "b", "c", "d", "e" }}, { "price", { "1", "2", "3", "4", "5" }}
+        });
+
+        WritableProxyModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setSourceModel(&source);
+
+        Ranges ranges;
+        connect(&model, &QAbstractItemModel::dataChanged, &model,
+                [&ranges](const QModelIndex& topLeft, const QModelIndex& bottomRight) {
+            ranges.append({ topLeft.row(), bottomRight.row() });
+        });
+
+        const auto changedRanges = [&ranges] { return std::exchange(ranges, {}); };
+
+        // rows removed in the proxy: b c d e
+        QVERIFY(model.remove(0));
+        source.update(4, {{ 0, { "e2" }}});
+        QCOMPARE(model.index(3, 0).data(0), "e2");
+        QCOMPARE(changedRanges(), (Ranges {{ 3, 3 }}));
+
+        source.update(0, {{ 0, { "a2" }}});
+        QCOMPARE(changedRanges(), Ranges {});
+
+        source.update(0, {{ 0, { "a", "b", "c", "d", "e" }}});
+        QCOMPARE(changedRanges(), (Ranges {{ 0, 3 }}));
+
+        // rows inserted in the proxy: b c - d e
+        QVERIFY(model.insertRows(2, 1));
+        source.update(3, {{ 0, { "d2" }}});
+        QCOMPARE(model.index(3, 0).data(0), "d2");
+        QCOMPARE(changedRanges(), (Ranges {{ 3, 3 }}));
+
+        source.update(0, {{ 0, { "a", "b", "c", "d", "e" }}});
+        QCOMPARE(changedRanges(), (Ranges {{ 0, 1 }, { 3, 4 }}));
+
+        // single row before the edited one
+        model.revert();
+        QVERIFY(model.setData(model.index(1, 0), "x", 0));
+        QCOMPARE(changedRanges(), (Ranges {{ 1, 1 }}));
+
+        source.update(0, {{ 0, { "a3", "b3", "c3", "d3", "e3" }}});
+        QCOMPARE(changedRanges(), (Ranges {{ 0, 0 }, { 2, 4 }}));
+
+        // only some of the changed roles are overridden
+        source.update(1, {{ 0, { "b4" }}, { 1, { "7" }}});
+        QCOMPARE(model.index(1, 0).data(0), "x");
+        QCOMPARE(model.index(1, 0).data(1), "7");
+        QCOMPARE(changedRanges(), (Ranges {{ 1, 1 }}));
+
+        // all changed roles are overridden
+        QVERIFY(model.setData(model.index(1, 0), "8", 1));
+        changedRanges();
+        source.update(1, {{ 0, { "b5" }}, { 1, { "9" }}});
+        QCOMPARE(changedRanges(), Ranges {});
+
+        // no roles specified, everything might have changed
+        emit source.dataChanged(source.index(0, 0), source.index(4, 0));
+        QCOMPARE(changedRanges(), (Ranges {{ 0, 4 }}));
     }
 };
 

@@ -89,7 +89,8 @@ public:
 
     void clear();
     void clearInvalidatedCache();
-    bool contains(const QModelIndex& sourceIndex, const QVector<int>& roles = {}) const;
+    // true if changes of the given source roles are not visible in the proxy
+    bool overridesRoles(const QModelIndex& sourceIndex, const QVector<int>& roles) const;
     int countOffset() const;
 
     void moveFromCacheToInserted(const QModelIndex& sourceIndex);
@@ -252,22 +253,16 @@ void WritableProxyModelPrivate::createProxyToSourceRowMap()
     }
 }
 
-bool WritableProxyModelPrivate::contains(const QModelIndex& sourceIndex, const QVector<int>& roles) const {
-    if (cache.contains(sourceIndex)) {
-        auto valueMap = cache[sourceIndex];
-        return std::any_of(roles.begin(), roles.end(), [&valueMap](int role) { return valueMap.contains(role); });
-    }
+bool WritableProxyModelPrivate::overridesRoles(const QModelIndex& sourceIndex, const QVector<int>& roles) const
+{
+    // no roles means that all of them might have changed
+    if (roles.isEmpty())
+        return false;
 
-    if (insertedRows.contains(q.mapFromSource(sourceIndex))) {
-        auto valueMap = insertedRows[q.mapFromSource(sourceIndex)];
-        for (auto& role : roles) {
-            if (!valueMap.contains(role))
-                return false;
-        }
-        return true;
-    }
+    const auto it = cache.constFind(sourceIndex);
 
-    return false;
+    return it != cache.constEnd() && std::all_of(roles.begin(), roles.end(),
+        [&it](int role) { return it->contains(role); });
 }
 
 void WritableProxyModelPrivate::WritableProxyModelPrivate::clear()
@@ -1006,26 +1001,30 @@ void WritableProxyModel::onSourceDataChanged(const QModelIndex& topLeft, const Q
         return;
     }
 
-    auto begin = qMin(topLeft.row(), rowCount() - 1);
-    auto end = qMin(bottomRight.row(), rowCount() - 1);
+    // rows of the proxy, those inserted or overridden there are omitted
+    QVector<QPair<int, int>> changedRanges;
 
-    for (int row = topLeft.row(); row <= end; ++row)
+    for (int row = 0; row < d->proxyToSourceRowMapping.size(); ++row)
     {
-        auto sourceIndex = sourceModel()->index(row, 0);
+        const auto sourceRow = d->proxyToSourceRowMapping[row];
 
-        if (d->contains(sourceIndex, roles) || d->removedRows.contains(sourceIndex))
-        {
-            if (begin < row - 1)
-                emit dataChanged(mapFromSource(sourceModel()->index(begin, 0)), mapFromSource(sourceModel()->index(row - 1, 0)), roles);
+        if (sourceRow < topLeft.row() || sourceRow > bottomRight.row())
+            continue;
 
-            begin = row + 1;
-        }
+        if (d->overridesRoles(sourceModel()->index(sourceRow, 0), roles))
+            continue;
 
-        d->checkForDirtyRemoval(sourceIndex, roles);
+        if (!changedRanges.isEmpty() && changedRanges.last().second == row - 1)
+            changedRanges.last().second = row;
+        else
+            changedRanges.append({ row, row });
     }
 
-    if (begin <= end)
-        emit dataChanged(mapFromSource(sourceModel()->index(begin, 0)), mapFromSource(sourceModel()->index(end, 0)), roles);
+    for (int row = topLeft.row(); row <= bottomRight.row(); ++row)
+        d->checkForDirtyRemoval(sourceModel()->index(row, 0), roles);
+
+    for (const auto& range : std::as_const(changedRanges))
+        emit dataChanged(index(range.first, 0), index(range.second, 0), roles);
 }
 
 void WritableProxyModel::onRowsAboutToBeInserted(const QModelIndex& parent, int start, int end)
