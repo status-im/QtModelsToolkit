@@ -100,8 +100,8 @@ int ModelEntry::row() const
     \qmlproperty bool ModelEntry::cacheOnRemoval
 
     Determines whether to cache the item when it is removed from the model.
-    If true, the item will be cached and available until another source model is
-    used or the cacheOnRemoval is set to false.
+    If true, the item will be cached and available until another source model,
+    key or value is used or the cacheOnRemoval is set to false.
 */
 bool ModelEntry::cacheOnRemoval() const
 {
@@ -228,7 +228,7 @@ void ModelEntry::setKey(const QString& key)
     if(m_key == key) return;
 
     m_key = key;
-    resetIndex();
+    findOtherItem();
     emit keyChanged();
 }
 
@@ -237,7 +237,7 @@ void ModelEntry::setValue(const QVariant& value)
     if(m_value == value) return;
 
     m_value = value;
-    resetIndex();
+    findOtherItem();
     emit valueChanged();
 }
 
@@ -247,8 +247,8 @@ void ModelEntry::setIndex(const QModelIndex& index)
 
     m_index = index;
 
-        setRow(m_index.row());
-        tryItemResetOrUpdate();
+    setRow(m_index.row());
+    tryItemResetOrUpdate();
 }
 
 void ModelEntry::setAvailable(bool available)
@@ -482,8 +482,7 @@ void ModelEntry::takeSnapshots()
         auto roleValue = m_index.data(roleName);
 
         // Note: relying on QVariant::canConvert is not possible in this case
-        // because of https://bugreports.qt.io/browse/QTBUG-135619 (different
-        // behavior for Qt 5 and 6
+        // because of https://bugreports.qt.io/browse/QTBUG-135619
         const QObject* obj = roleValue.value<QObject*>();
 
         if(!obj)
@@ -512,6 +511,16 @@ void ModelEntry::cacheItem()
 
     setItemRemovedFromModel(true);
     setRow(-1);
+}
+
+// To be called when the item is defined by other key or value
+void ModelEntry::findOtherItem()
+{
+    // The cached item is not the requested one anymore
+    if(m_itemRemovedFromModel)
+        resetCachedItem();
+    else
+        resetIndex();
 }
 
 void ModelEntry::resetCachedItem()

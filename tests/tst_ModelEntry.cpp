@@ -2008,6 +2008,51 @@ private slots:
         roles.sort();
         QCOMPARE(roles, QStringList({ "color", "key" }));
     }
+
+    void cachedItemIsDroppedOnKeyOrValueChangeTest()
+    {
+        TestModel sourceModel({{"key", {1, 2, 3}}, {"color", {"red", "blue", "green"}}});
+
+        testObject->setProperty("cacheOnRemoval", true);
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 1);
+
+        sourceModel.remove(0);
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->itemRemovedFromModel(), true);
+        QCOMPARE(testObject->item()->value("color"), "red");
+
+        // not present in the model
+        QSignalSpy itemChangedSpy(testObject, &ModelEntry::itemChanged);
+        testObject->setProperty("value", 4);
+        QCOMPARE(testObject->available(), false);
+        QCOMPARE(testObject->itemRemovedFromModel(), false);
+        QCOMPARE(testObject->row(), -1);
+        QVERIFY(testObject->item()->isEmpty());
+        QCOMPARE(itemChangedSpy.count(), 1);
+
+        // present in the model
+        testObject->setProperty("value", 2);
+        sourceModel.remove(0);
+        QCOMPARE(testObject->itemRemovedFromModel(), true);
+        QCOMPARE(testObject->item()->value("color"), "blue");
+
+        testObject->setProperty("value", 3);
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->itemRemovedFromModel(), false);
+        QCOMPARE(testObject->row(), 0);
+        QCOMPARE(testObject->item()->value("color"), "green");
+
+        // other key
+        sourceModel.remove(0);
+        QCOMPARE(testObject->itemRemovedFromModel(), true);
+
+        testObject->setProperty("key", "color");
+        QCOMPARE(testObject->available(), false);
+        QCOMPARE(testObject->itemRemovedFromModel(), false);
+        QVERIFY(testObject->item()->isEmpty());
+    }
 };
 
 QTEST_MAIN(TestModelEntry)

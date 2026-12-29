@@ -64,6 +64,7 @@ protected:
     void findOrDropItem();
     void takeSnapshots();
     void cacheItem();
+    void findOtherItem();
     void resetCachedItem();
 
 signals:
