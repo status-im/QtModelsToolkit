@@ -5,6 +5,7 @@ qt_policy(SET QTP0004 NEW)
 
 qt_add_executable(demo-app
   main.cpp
+  demosnapshots.cpp demosnapshots.h
 )
 
 set_source_files_properties(components/Theme.qml
@@ -48,12 +49,18 @@ qt_add_qml_module(demo-app
     examples/ConcatModelBasics.qml
     examples/ConcatModelExpectedRoles.qml
     examples/ConcatModelSharedSource.qml
+    examples/FunctionAggregatorBasics.qml
     examples/GroupingModelBasics.qml
     examples/GroupingModelFiltering.qml
     examples/KeySetFilterModelBasics.qml
     examples/KeySetFilterModelSwapping.qml
     examples/LeftJoinModelBasics.qml
     examples/LeftJoinModelRolesToJoin.qml
+    examples/ModelCountBasics.qml
+    examples/ModelEntryBasics.qml
+    examples/ModelEntryCaching.qml
+    examples/ModelQueryBasics.qml
+    examples/ModelQueryPersistentIndex.qml
     examples/MovableModelBasics.qml
     examples/MovableModelSavingOrder.qml
     examples/ObjectProxyModelBasics.qml
@@ -62,6 +69,9 @@ qt_add_qml_module(demo-app
     examples/RolesOverlayModelBasics.qml
     examples/RolesOverlayModelSorting.qml
     examples/RolesRenamingModelBasics.qml
+    examples/SnapshotModelBasics.qml
+    examples/SnapshotObjectBasics.qml
+    examples/SumAggregatorBasics.qml
     examples/WritableProxyModelEditing.qml
     examples/WritableProxyModelRemovals.qml
     examples/WritableProxyModelReplacing.qml
