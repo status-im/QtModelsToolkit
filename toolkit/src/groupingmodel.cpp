@@ -366,6 +366,20 @@ bool GroupingModel::isRegroupingNeeded(int first, int last) const
     return false;
 }
 
+/*
+    Data of the group come from its first row. Notifies that it's a different row
+    now, the grouping role and the submodel remain the same.
+*/
+void GroupingModel::emitFirstRowChanged(int submodel)
+{
+    auto roles = m_roleNames.keys();
+    roles.removeOne(m_submodelRole);
+    roles.removeOne(*m_groupingRole);
+
+    const auto idx = index(submodel, 0);
+    emit dataChanged(idx, idx, roles);
+}
+
 void GroupingModel::connectSignals(QAbstractItemModel* model)
 {
     connect(model, &QAbstractItemModel::rowsInserted, this,
@@ -556,12 +570,7 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
         if (nextModel) {
             nextModel->endInsertRows();
 
-            auto dataChangedIdx = index(m_entries[last].submodel, 0);
-            auto roles = m_roleNames.keys();
-            roles.removeOne(m_submodelRole);
-            roles.removeOne(*m_groupingRole);
-
-            emit dataChanged(dataChangedIdx, dataChangedIdx, roles.toVector());
+            emitFirstRowChanged(m_entries[last].submodel);
         }
     });
 
@@ -612,6 +621,8 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
                         s->beginRemoveRows({}, removeFrom, removeTo);
                         s->from() = s->from() + countToRemove;
                         s->endRemoveRows();
+
+                        m_firstRowRemoved = true;
                     }
                 } else {
                     s->beginRemoveRows({}, removeFrom, removeTo);
@@ -694,6 +705,11 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
         if (m_pendingRemovalSubmodel) {
             m_pendingRemovalSubmodel->endRemoveRows();
             m_pendingRemovalSubmodel = nullptr;
+        }
+
+        if (m_firstRowRemoved) {
+            m_firstRowRemoved = false;
+            emitFirstRowChanged(m_entries[first].submodel);
         }
 
         Q_ASSERT(m_entries.size() == static_cast<std::size_t>(newSize));

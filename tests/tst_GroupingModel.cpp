@@ -1736,9 +1736,10 @@ private slots:
         QVERIFY(!submodel3.isNull());
         QVERIFY(!submodel4.isNull());
 
-        QCOMPARE(signalsSpy.count(), 2);
+        QCOMPARE(signalsSpy.count(), 3);
         QCOMPARE(signalsSpy.rowsAboutToBeRemovedSpy.count(), 1);
         QCOMPARE(signalsSpy.rowsRemovedSpy.count(), 1);
+        QCOMPARE(signalsSpy.dataChangedSpy.count(), 1); // new first row of the group
         QCOMPARE(submodel1Spy.count(), 0);
         QCOMPARE(submodel2Spy.count(), 0);
         QCOMPARE(submodel3Spy.count(), 2);
@@ -1994,9 +1995,10 @@ private slots:
         QVERIFY(!submodel3.isNull());
         QVERIFY(!submodel4.isNull());
 
-        QCOMPARE(signalsSpy.count(), 2);
+        QCOMPARE(signalsSpy.count(), 3);
         QCOMPARE(signalsSpy.rowsAboutToBeRemovedSpy.count(), 1);
         QCOMPARE(signalsSpy.rowsRemovedSpy.count(), 1);
+        QCOMPARE(signalsSpy.dataChangedSpy.count(), 1); // new first row of the group
         QCOMPARE(submodel1Spy.count(), 2);
         QCOMPARE(submodel1Spy.rowsAboutToBeRemovedSpy.count(), 1);
         QCOMPARE(submodel1Spy.rowsRemovedSpy.count(), 1);
@@ -3040,6 +3042,37 @@ private slots:
         ModelSignalsSpy signalsSpy2(&model);
         identity.setSourceModel(sourceModel2);
         QCOMPARE(signalsSpy2.count(), 0);
+    }
+
+    void firstRowOfGroupRemovedTest()
+    {
+        TestModel source({
+            { "name", { "A", "A", "A", "B", "B", "C" }},
+            { "subname", { "a1", "a2", "a3", "b1", "b2", "c1" }}
+        });
+
+        GroupingModel model;
+        model.setSourceModel(&source);
+        model.setGroupingRoleName("name");
+
+        const auto subnameRole = roleForName(model.roleNames(), "subname");
+        QSignalSpy dataChangedSpy(&model, &GroupingModel::dataChanged);
+
+        // the group is represented by its next row
+        source.remove(3);
+        QCOMPARE(groups(model), QStringList({ "a1,a2,a3", "b2", "c1" }));
+        QCOMPARE(model.index(1, 0).data(subnameRole), "b2");
+        QCOMPARE(dataChangedSpy.count(), 1);
+        QCOMPARE(dataChangedSpy.first().at(0).toModelIndex(), model.index(1, 0));
+        QCOMPARE(dataChangedSpy.first().at(1).toModelIndex(), model.index(1, 0));
+        QCOMPARE(dataChangedSpy.first().at(2).value<QVector<int>>(), { subnameRole });
+
+        // other rows or whole groups
+        source.remove(1);
+        source.remove(1);
+        source.remove(1);
+        QCOMPARE(groups(model), QStringList({ "a1", "c1" }));
+        QCOMPARE(dataChangedSpy.count(), 1);
     }
 };
 
