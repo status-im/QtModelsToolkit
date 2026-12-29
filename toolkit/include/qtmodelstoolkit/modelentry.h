@@ -84,6 +84,7 @@ private:
     bool m_available{false};
     QStringList m_roles;
     int m_row{-1};
+    bool m_trackedRowRemoved{false}; // set until the removal is finished
     bool m_cacheOnRemoval{false};
     bool m_itemRemovedFromModel{false};
     QVariant m_value;

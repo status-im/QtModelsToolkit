@@ -1807,6 +1807,43 @@ private slots:
         // the item object should be destroyed
         QCOMPARE(deletedSpy.count(), 1);
     }
+
+    void duplicatedKeyRowRemovedTest_data()
+    {
+        QTest::addColumn<bool>("cacheOnRemoval");
+
+        QTest::newRow("no cache") << false;
+        QTest::newRow("cache") << true;
+    }
+
+    void duplicatedKeyRowRemovedTest()
+    {
+        QFETCH(bool, cacheOnRemoval);
+
+        TestModel sourceModel({{"key", {1, 2, 2}}, {"color", {"red", "blue", "green"}}});
+
+        testObject->setProperty("cacheOnRemoval", cacheOnRemoval);
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 2);
+        QCOMPARE(testObject->row(), 1);
+
+        // the next row with that key is used
+        sourceModel.remove(1);
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->itemRemovedFromModel(), false);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(testObject->item()->value("color"), "green");
+
+        sourceModel.insert(0, {5, "black"});
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->row(), 2);
+
+        sourceModel.remove(2);
+        QCOMPARE(testObject->available(), cacheOnRemoval);
+        QCOMPARE(testObject->itemRemovedFromModel(), cacheOnRemoval);
+        QCOMPARE(testObject->row(), -1);
+    }
 };
 
 QTEST_MAIN(TestModelEntry)

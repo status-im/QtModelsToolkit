@@ -147,7 +147,16 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
             resetIndex();
     });
     connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this, [this]() { setRow(m_index.row()); });
-    connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this, [this]() { setRow(m_index.row()); });
+    connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this, [this]() {
+        setRow(m_index.row());
+
+        // the key may be present in another row
+        if(m_trackedRowRemoved)
+        {
+            m_trackedRowRemoved = false;
+            resetIndex();
+        }
+    });
     connect(m_sourceModel,
             &QAbstractItemModel::rowsAboutToBeRemoved,
             this,
@@ -155,6 +164,8 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
                 if(!m_index.isValid()) return;
 
                 if(m_index.row() < first || m_index.row() > last) return;
+
+                m_trackedRowRemoved = true;
 
                 if(m_cacheOnRemoval)
                 {
