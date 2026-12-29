@@ -111,6 +111,7 @@ public:
 
     void adjustInsertedRowsBy(int start, int offset);
     void alignInsertedRowsAtBeginning();
+    void keepInsertedRowsInRange();
 
     void checkForDirtyRemoval(const QModelIndex& sourceIndex, const QVector<int>& roles);
 
@@ -532,6 +533,27 @@ void WritableProxyModelPrivate::alignInsertedRowsAtBeginning()
 
     for (int i = 0; i < indexes.size(); ++i)
         newInsertedRows.insert(q.createIndex(i, 0), insertedRows.value(indexes[i]));
+
+    insertedRows.swap(newInsertedRows);
+}
+
+// Moves up rows inserted in the proxy which are out of range because there are
+// less rows in the source. To be used within a layout change.
+void WritableProxyModelPrivate::keepInsertedRowsInRange()
+{
+    auto indexes = insertedRows.keys();
+    std::sort(indexes.rbegin(), indexes.rend());
+
+    IndexedValues<QModelIndex> newInsertedRows;
+    int lastFreeRow = q.rowCount() - 1;
+
+    for (const auto& from : std::as_const(indexes)) {
+        const auto to = q.createIndex(std::min(from.row(), lastFreeRow), 0);
+        lastFreeRow = to.row() - 1;
+
+        newInsertedRows.insert(to, insertedRows.value(from));
+        q.changePersistentIndex(from, to);
+    }
 
     insertedRows.swap(newInsertedRows);
 }
@@ -1203,10 +1225,15 @@ void WritableProxyModel::onLayoutChanged(const QList<QPersistentModelIndex>& sou
     if (!affectsTopLevel(sourceParents))
         return;
 
+    // Some models, e.g. SortFilterProxyModel, remove rows within a layout change
+    d->clearInvalidatedCache();
+    d->keepInsertedRowsInRange();
     d->createProxyToSourceRowMap();
     d->updatePersistentIndexes();
 
     emit layoutChanged();
+
+    d->checkForDirtyRemoval({}, {});
 }
 
 } // namespace qtmt

@@ -1880,6 +1880,82 @@ private slots:
         QCOMPARE(index.row(), 2);
         QCOMPARE(index.data(0), 1);
     }
+
+    void modifiedRowsRemovedWithinLayoutChangeTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3, 4 }}, { "name", { "a", "b", "c", "d" }}
+        });
+
+        WritableProxyModel model;
+        model.setSourceModel(&source);
+
+        const auto ids = [&model] {
+            QVariantList ids;
+            for (int i = 0; i < model.rowCount(); i++)
+                ids << model.index(i, 0).data(0);
+            return ids;
+        };
+
+        QVERIFY(model.remove(0));
+        QVERIFY(model.insert(1, {{ "id", 5 }, { "name", "e" }}));
+        QVERIFY(model.setData(model.index(2, 0), "edited", 1));
+        QCOMPARE(ids(), QVariantList({ 2, 5, 3, 4 }));
+
+        // both the removed and the edited row disappear
+        source.removeEverySecond();
+
+        QCOMPARE(ids(), QVariantList({ 2, 5, 4 }));
+        QCOMPARE(model.getRemovedItems().size(), 0);
+        QCOMPARE(model.getEditedItems().size(), 0);
+        QCOMPARE(model.getInsertedItems().size(), 1);
+        QCOMPARE(model.dirty(), true);
+
+        // no modified rows left
+        QVERIFY(model.remove(1));
+        QVERIFY(model.remove(0));
+        QCOMPARE(model.dirty(), true);
+
+        source.removeEverySecond();
+        QCOMPARE(ids(), QVariantList { 4 });
+        QCOMPARE(model.dirty(), false);
+    }
+
+    void insertedRowsKeptWhenRowsRemovedWithinLayoutChangeTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3, 4 }}, { "name", { "a", "b", "c", "d" }}
+        });
+
+        WritableProxyModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setSourceModel(&source);
+
+        QVERIFY(model.insert(0, {{ "id", 5 }, { "name", "e" }}));
+        QVERIFY(model.insert(4, {{ "id", 6 }, { "name", "f" }}));
+        QVERIFY(model.append({{ "id", 7 }, { "name", "g" }}));
+
+        const auto ids = [&model] {
+            QVariantList ids;
+            for (int i = 0; i < model.rowCount(); i++)
+                ids << model.index(i, 0).data(0);
+            return ids;
+        };
+
+        QCOMPARE(ids(), QVariantList({ 5, 1, 2, 3, 6, 4, 7 }));
+
+        const QPersistentModelIndex index4 = model.index(5, 0);
+        const QPersistentModelIndex index5 = model.index(0, 0);
+        const QPersistentModelIndex index6 = model.index(4, 0);
+        const QPersistentModelIndex index7 = model.index(6, 0);
+
+        source.removeEverySecond();
+        QCOMPARE(ids(), QVariantList({ 5, 2, 4, 6, 7 }));
+        QCOMPARE(index4.row(), 2);
+        QCOMPARE(index5.row(), 0);
+        QCOMPARE(index6.row(), 3);
+        QCOMPARE(index7.row(), 4);
+    }
 };
 
 QTEST_MAIN(TestWritableProxyModel)
