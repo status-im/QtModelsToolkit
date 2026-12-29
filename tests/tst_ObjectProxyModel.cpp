@@ -1479,6 +1479,63 @@ private slots:
 
         QTRY_COMPARE(liveInstances(), instances);
     }
+
+    void sourceChangedByDelegateTest_data()
+    {
+        QTest::addColumn<QString>("change");
+        QTest::addColumn<QStringList>("labels");
+
+        QTest::newRow("insert") << "insert(0, { name: 'new' })"
+                                << QStringList { "new 0", "a 1", "b 2" };
+        QTest::newRow("move") << "move(0, 1, 1)" << QStringList { "b 0", "a 1" };
+        QTest::newRow("remove") << "remove(0)" << QStringList { "b 0" };
+        QTest::newRow("clear") << "clear()" << QStringList {};
+    }
+
+    // The delegate changes the source model while being created
+    void sourceChangedByDelegateTest()
+    {
+        QFETCH(QString, change);
+        QFETCH(QStringList, labels);
+
+        QQmlEngine engine;
+        QQmlComponent delegate(&engine);
+        delegate.setData(QStringLiteral(R"(
+            import QtQml
+            QtObject {
+                readonly property string label: model.name + " " + model.index
+                Component.onCompleted: {
+                    if (!state.done) {
+                        state.done = true
+                        source.%1
+                    }
+                }
+            }
+        )").arg(change).toUtf8(), QUrl());
+
+        ListModelWrapper sourceModel(engine, R"([{ name: "a" }, { name: "b" }])");
+
+        engine.globalObject().setProperty("state", engine.evaluate("({ done: false })"));
+        engine.rootContext()->setContextProperty("source", sourceModel.model());
+
+        ObjectProxyModel model;
+        model.setSourceModel(sourceModel);
+        model.setExpectedRoles({ QStringLiteral("name") });
+        model.setExposedRoles({ QStringLiteral("label") });
+        model.setDelegate(&delegate);
+
+        const auto label = [&model](int row) {
+            return model.index(row, 0).data(model.roleNames().key("label")).toString();
+        };
+
+        label(0);
+
+        QStringList result;
+        for (int i = 0; i < model.rowCount(); i++)
+            result << label(i);
+
+        QCOMPARE(result, labels);
+    }
 };
 
 QTEST_MAIN(TestObjectProxyModel)

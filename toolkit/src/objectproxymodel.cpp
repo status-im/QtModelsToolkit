@@ -362,9 +362,7 @@ QObject* ObjectProxyModel::proxyObject(int index) const
     if (index < 0 || static_cast<std::size_t>(index) >= m_container.size())
         return nullptr;
 
-    auto& entry = m_container[index];
-
-    if (entry.proxy)
+    if (const auto& entry = m_container[index]; entry.proxy)
         return entry.proxy.get();
 
     if (m_delegate == nullptr)
@@ -395,6 +393,9 @@ QObject* ObjectProxyModel::proxyObject(int index) const
 
     QObject* instance = nullptr;
 
+    // the delegate may change the source model
+    const QPersistentModelIndex sourceIndex = model->index(index, 0);
+
     {
         const QScopedValueRollback creating(m_creatingRowObject, true);
         instance = m_delegate->create(context);
@@ -409,6 +410,15 @@ QObject* ObjectProxyModel::proxyObject(int index) const
 
     context->setParent(instance);
 
+    // the row is already removed
+    if (!sourceIndex.isValid() || sourceIndex.model() != sourceModel()) {
+        delete instance;
+        return nullptr;
+    }
+
+    if (sourceIndex.row() != index)
+        setRowValue(rowData, QByteArrayLiteral("index"), sourceIndex.row());
+
     auto tracker = std::make_unique<RowChangeTracker>(
                 const_cast<ObjectProxyModel*>(this));
 
@@ -422,6 +432,7 @@ QObject* ObjectProxyModel::proxyObject(int index) const
             connect(instance, property.notifySignal(), tracker.get(), onChangedSlot);
     }
 
+    auto& entry = m_container[sourceIndex.row()];
     entry.proxy.reset(instance);
     entry.rowData = rowData;
     entry.tracker = std::move(tracker);
