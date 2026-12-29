@@ -1,5 +1,7 @@
 #include <QAbstractItemModelTester>
 #include <QElapsedTimer>
+#include <QQmlComponent>
+#include <QQmlEngine>
 #include <QSignalSpy>
 #include <QStringListModel>
 #include <QTest>
@@ -509,6 +511,53 @@ private slots:
         QCOMPARE(result.resets, 0);
         QCOMPARE(result.removed, 1);
         QCOMPARE(result.inserted, 1);
+    }
+
+    // Signal handlers defined in QML are called before handlers connected in C++
+    void rowsAvailableInQmlResetHandlerTest()
+    {
+        QStringList source;
+        QStringList keysA;
+        QStringList keysB;
+
+        for (int i = 0; i < 300; i++) {
+            source << QString::number(i);
+            (i < 200 ? keysA : keysB) << QString::number(i);
+        }
+
+        QStringListModel sourceModel(source);
+        qmlRegisterType<KeySetFilterModel>("KeySetFilterModelTest", 1, 0, "KeySetFilterModel");
+
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import KeySetFilterModelTest
+            KeySetFilterModel {
+                property int rows: -1
+                property string first
+                keyRoleName: "display"
+                onModelReset: {
+                    rows = rowCount()
+                    first = data(index(0, 0), 0)
+                }
+            }
+        )", {});
+
+        const std::unique_ptr<QObject> object(component.create());
+        const auto model = qobject_cast<KeySetFilterModel*>(object.get());
+        QVERIFY2(model, qPrintable(component.errorString()));
+
+        model->setKeys(keysA);
+        model->setSourceModel(&sourceModel);
+        QCOMPARE(model->rowCount(), 200);
+
+        const QPersistentModelIndex index = model->index(0, 0);
+
+        model->setKeys(keysB);
+        QCOMPARE(object->property("rows"), 100);
+        QCOMPARE(object->property("first"), "200");
+        QCOMPARE(model->rowCount(), 100);
+        QVERIFY(!index.isValid());
     }
 
 private:
