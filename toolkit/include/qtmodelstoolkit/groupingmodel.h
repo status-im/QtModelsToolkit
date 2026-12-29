@@ -38,6 +38,7 @@ public:
 
     int	columnCount(const QModelIndex& parent = QModelIndex()) const override;
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    bool hasChildren(const QModelIndex& parent = QModelIndex()) const override;
 
     QModelIndex index(int row, int column = 0, const QModelIndex& parent = QModelIndex()) const override;
     QModelIndex parent(const QModelIndex& child) const override;

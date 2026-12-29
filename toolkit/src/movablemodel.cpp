@@ -50,8 +50,11 @@ QAbstractItemModel* MovableModel::sourceModel() const
     return m_sourceModel;
 }
 
-int MovableModel::rowCount(const QModelIndex &/*parent*/) const
+int MovableModel::rowCount(const QModelIndex& parent) const
 {
+    if (parent.isValid())
+        return 0;
+
     if (!m_synced)
         return m_indexes.size();
 

@@ -18,6 +18,7 @@
 #include <qtmodelstoolkit/testing/modeltestutils.h>
 #include <qtmodelstoolkit/testing/persistentindexestester.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
+#include <qtmodelstoolkit/testing/treemodel.h>
 
 using namespace qtmt;
 
@@ -1169,6 +1170,21 @@ private slots:
         QCOMPARE(resetSpy.count(), 0);
         QCOMPARE(model.sourceModel(), &source2);
         QCOMPARE(model.rowCount(), 2);
+    }
+
+    void rowsHaveNoChildrenTest()
+    {
+        TreeModel source({ "A", "A", "B" });
+        source.insert("nested", 0, source.index(2, 0));
+
+        ReverseProxyModel model;
+        QCOMPARE(model.hasChildren(), false);
+
+        model.setSourceModel(&source);
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.hasChildren(), true);
+        QCOMPARE(model.rowCount(model.index(0, 0)), 0);
+        QCOMPARE(model.hasChildren(model.index(0, 0)), false);
     }
 };
 

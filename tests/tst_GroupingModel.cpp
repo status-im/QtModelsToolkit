@@ -3126,6 +3126,30 @@ private slots:
         source.remove(1);
         QCOMPARE(groups(), "A1 B1 C2");
     }
+
+    void rowsHaveNoChildrenTest()
+    {
+        TreeModel source({ "A", "A", "B" });
+        source.insert("nested", 0, source.index(0, 0));
+
+        GroupingModel model;
+        model.setSourceModel(&source);
+        QCOMPARE(model.hasChildren(), false);
+
+        model.setGroupingRoleName("name");
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.hasChildren(), true);
+        QCOMPARE(model.rowCount(model.index(0, 0)), 0);
+        QCOMPARE(model.hasChildren(model.index(0, 0)), false);
+
+        const auto submodelRole = roleForName(model.roleNames(), "submodel");
+        const auto submodel = model.index(0, 0).data(submodelRole)
+                .value<QAbstractItemModel*>();
+
+        QCOMPARE(submodel->rowCount(), 2);
+        QCOMPARE(submodel->rowCount(submodel->index(0, 0)), 0);
+        QCOMPARE(submodel->hasChildren(submodel->index(0, 0)), false);
+    }
 };
 
 QTEST_MAIN(TestGroupingModel)

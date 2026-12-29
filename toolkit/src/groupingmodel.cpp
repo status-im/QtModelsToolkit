@@ -71,8 +71,11 @@ public:
         return m_sourceModel->roleNames();
     }
 
-    int rowCount(const QModelIndex& /*parent*/ = {}) const override
+    int rowCount(const QModelIndex& parent = {}) const override
     {
+        if (parent.isValid())
+            return 0;
+
         Q_ASSERT(m_to - m_from >= 0);
         return m_to - m_from + 1;
     }
@@ -238,9 +241,18 @@ int GroupingModel::columnCount(const QModelIndex& parent) const
     return 1;
 }
 
-int GroupingModel::rowCount(const QModelIndex& /*parent*/) const
+int GroupingModel::rowCount(const QModelIndex& parent) const
 {
+    if (parent.isValid())
+        return 0;
+
     return m_submodels.size();
+}
+
+// The base class asks the source model, which may be a tree
+bool GroupingModel::hasChildren(const QModelIndex& parent) const
+{
+    return rowCount(parent) > 0;
 }
 
 QModelIndex GroupingModel::index(int row, int column, const QModelIndex& parent) const

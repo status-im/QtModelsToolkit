@@ -74,6 +74,12 @@ int ReverseProxyModel::columnCount(const QModelIndex& parent) const
     return model == nullptr ? 0 : model->columnCount();
 }
 
+// The base class asks the source model, which may be a tree
+bool ReverseProxyModel::hasChildren(const QModelIndex& parent) const
+{
+    return rowCount(parent) > 0;
+}
+
 QModelIndex ReverseProxyModel::mapToSource(const QModelIndex& proxyIndex) const
 {
     auto* model = sourceModel();

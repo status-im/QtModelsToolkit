@@ -1651,6 +1651,22 @@ private slots:
         source.reset();
         QCOMPARE(names(), "BCDE");
     }
+
+    void rowsHaveNoChildrenTest()
+    {
+        TreeModel source({ "A", "A", "B" });
+        source.insert("nested", 0, source.index(0, 0));
+
+        MovableModel model;
+        model.setSourceModel(&source);
+
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.rowCount(model.index(0, 0)), 0);
+
+        model.desyncOrder();
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.rowCount(model.index(0, 0)), 0);
+    }
 };
 
 QTEST_MAIN(TestMovableModel)
