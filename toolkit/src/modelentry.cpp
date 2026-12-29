@@ -331,6 +331,7 @@ void ModelEntry::tryItemResetOrUpdate()
     }
 
     updateItem();
+    setRoles(m_item->keys());
     setAvailable(true);
 }
 

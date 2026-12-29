@@ -1983,6 +1983,31 @@ private slots:
         QCOMPARE(testObject->itemRemovedFromModel(), cacheOnRemoval);
         QCOMPARE(testObject->row(), -1);
     }
+
+    void rolesOfItemAccessedBeforeAvailableTest()
+    {
+        TestModel sourceModel({{"key", {1, 2}}, {"color", {"red", "blue"}}});
+
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 3);
+        QCOMPARE(testObject->available(), false);
+
+        // QQmlPropertyMap does it when a missing property is used in a binding
+        testObject->item()->insert("key", {});
+        testObject->item()->insert("color", {});
+
+        QSignalSpy rolesChangedSpy(testObject, &ModelEntry::rolesChanged);
+        testObject->setProperty("value", 2);
+
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->item()->value("color"), "blue");
+        QCOMPARE(rolesChangedSpy.count(), 1);
+
+        auto roles = testObject->roles();
+        roles.sort();
+        QCOMPARE(roles, QStringList({ "color", "key" }));
+    }
 };
 
 QTEST_MAIN(TestModelEntry)
