@@ -17,6 +17,7 @@
 #include <qtmodelstoolkit/testing/modelsignalsspy.h>
 #include <qtmodelstoolkit/testing/persistentindexestester.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
+#include <qtmodelstoolkit/testing/treemodel.h>
 
 #include <qqmlsortfilterproxymodel.h>
 #include <filters/valuefilter.h>
@@ -4218,6 +4219,161 @@ private slots:
         auto roles = model.roleNames();
         QCOMPARE(model.data(model.index(1), roleForName(roles, "name")), "B");
         QCOMPARE(model.data(model.index(2), roleForName(roles, "name")), "C");
+    }
+
+    void layoutChangeHintIsForwardedTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3 }}, { "name", { "a", "b", "c" }}
+        });
+
+        QSortFilterProxyModel sorted;
+        sorted.setSourceModel(&source);
+        sorted.setSortRole(1);
+        sorted.sort(0);
+
+        TestModel other(QList<QPair<QString, QVariantList>> {
+            { "id", { 4, 5 }}, { "name", { "d", "e" }}
+        });
+
+        ConcatModel model;
+
+        SourceModel source1, source2;
+        source1.setModel(&sorted);
+        source2.setModel(&other);
+
+        auto sources = model.sources();
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+        model.componentComplete();
+
+        QSignalSpy aboutToBeChangedSpy(&model, &QAbstractItemModel::layoutAboutToBeChanged);
+        QSignalSpy changedSpy(&model, &QAbstractItemModel::layoutChanged);
+        const auto hint = [](const QSignalSpy& spy) {
+            return spy.last().at(1).value<QAbstractItemModel::LayoutChangeHint>();
+        };
+
+        sorted.sort(0, Qt::DescendingOrder);
+
+        QCOMPARE(aboutToBeChangedSpy.count(), 1);
+        QCOMPARE(changedSpy.count(), 1);
+        QCOMPARE(hint(aboutToBeChangedSpy), QAbstractItemModel::VerticalSortHint);
+        QCOMPARE(hint(changedSpy), QAbstractItemModel::VerticalSortHint);
+        QCOMPARE(model.index(0, 0).data(roleForName(model.roleNames(), "name")), "c");
+
+        // no hint from the source
+        emit sorted.layoutAboutToBeChanged();
+        emit sorted.layoutChanged();
+        QCOMPARE(hint(aboutToBeChangedSpy), QAbstractItemModel::NoLayoutChangeHint);
+        QCOMPARE(hint(changedSpy), QAbstractItemModel::NoLayoutChangeHint);
+
+        // changes of several sources combined
+        emit sorted.layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
+        emit other.layoutAboutToBeChanged({}, QAbstractItemModel::VerticalSortHint);
+        emit other.layoutChanged({}, QAbstractItemModel::VerticalSortHint);
+        emit sorted.layoutChanged({}, QAbstractItemModel::VerticalSortHint);
+        QCOMPARE(changedSpy.count(), 3);
+        QCOMPARE(hint(changedSpy), QAbstractItemModel::NoLayoutChangeHint);
+    }
+
+    // Only top-level rows of a tree model are exposed
+    void nestedRowsTest()
+    {
+        TreeModel source({ "A", "B", "C" });
+        TreeModel other({ "D" });
+
+        ConcatModel model;
+
+        SourceModel source1, source2;
+        source1.setModel(&source);
+        source2.setModel(&other);
+
+        auto sources = model.sources();
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+        model.componentComplete();
+
+        const auto role = roleForName(model.roleNames(), "name");
+        const auto names = [&model, role] {
+            QStringList names;
+            for (int i = 0; i < model.rowCount(); i++)
+                names << model.index(i, 0).data(role).toString();
+            return names.join("");
+        };
+
+        QAbstractItemModelTester tester(&model);
+        ModelSignalsSpy signalsSpy(&model);
+
+        // changes within the nested level
+        const auto parent = [&source] { return source.index(0, 0); };
+
+        for (int i = 0; i < 6; i++)
+            source.insert(QString::number(i), i, parent());
+
+        source.rename("x", source.index(1, 0, parent()));
+        source.rename("y", source.index(5, 0, parent()));
+        QVERIFY(source.move(0, parent(), 3, parent()));
+        source.remove(1, parent());
+
+        QCOMPARE(signalsSpy.count(), 0);
+        QCOMPARE(names(), "ABCD");
+        QCOMPARE(model.rowCount(model.index(0, 0)), 0);
+
+        // changes of the top level are still handled
+        source.insert("E", 3);
+        source.rename("F", source.index(1, 0));
+        QVERIFY(source.move(0, {}, 3, {}));
+        source.remove(1);
+
+        QCOMPARE(names(), "FAED");
+        QCOMPARE(signalsSpy.rowsInsertedSpy.count(), 1);
+        QCOMPARE(signalsSpy.dataChangedSpy.count(), 1);
+        QCOMPARE(signalsSpy.rowsMovedSpy.count(), 1);
+        QCOMPARE(signalsSpy.rowsRemovedSpy.count(), 1);
+    }
+
+    void movingRowsBetweenLevelsTest()
+    {
+        TreeModel source({ "A", "B", "C" });
+        TreeModel other({ "D" });
+        source.insert("E", 0, source.index(0, 0));
+        source.insert("F", 1, source.index(0, 0));
+
+        ConcatModel model;
+
+        SourceModel source1, source2;
+        source1.setModel(&source);
+        source2.setModel(&other);
+
+        auto sources = model.sources();
+        sources.append(&sources, &source1);
+        sources.append(&sources, &source2);
+        model.componentComplete();
+
+        const auto role = roleForName(model.roleNames(), "name");
+        const auto names = [&model, role] {
+            QStringList names;
+            for (int i = 0; i < model.rowCount(); i++)
+                names << model.index(i, 0).data(role).toString();
+            return names.join("");
+        };
+
+        QAbstractItemModelTester tester(&model);
+
+        QVERIFY(source.move(0, source.index(0, 0), 3, {}));
+        QCOMPARE(names(), "ABCED");
+
+        QVERIFY(source.move(0, source.index(0, 0), 4, {}));
+        QCOMPARE(names(), "ABCEFD");
+
+        source.insert("G", 5);
+        QCOMPARE(names(), "ABCEFGD");
+
+        source.remove(5);
+        QCOMPARE(names(), "ABCEFD");
+
+        QVERIFY(source.move(0, {}, 0, source.index(1, 0)));
+        QCOMPARE(names(), "BCEFD");
     }
 };
 

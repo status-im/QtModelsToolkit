@@ -71,8 +71,11 @@ public:
         return m_sourceModel->roleNames();
     }
 
-    int rowCount(const QModelIndex& /*parent*/ = {}) const override
+    int rowCount(const QModelIndex& parent = {}) const override
     {
+        if (parent.isValid())
+            return 0;
+
         Q_ASSERT(m_to - m_from >= 0);
         return m_to - m_from + 1;
     }
@@ -238,9 +241,18 @@ int GroupingModel::columnCount(const QModelIndex& parent) const
     return 1;
 }
 
-int GroupingModel::rowCount(const QModelIndex& /*parent*/) const
+int GroupingModel::rowCount(const QModelIndex& parent) const
 {
+    if (parent.isValid())
+        return 0;
+
     return m_submodels.size();
+}
+
+// The base class asks the source model, which may be a tree
+bool GroupingModel::hasChildren(const QModelIndex& parent) const
+{
+    return rowCount(parent) > 0;
 }
 
 QModelIndex GroupingModel::index(int row, int column, const QModelIndex& parent) const
@@ -383,7 +395,9 @@ void GroupingModel::emitFirstRowChanged(int submodel)
 void GroupingModel::connectSignals(QAbstractItemModel* model)
 {
     connect(model, &QAbstractItemModel::rowsInserted, this,
-            [this, model](const QModelIndex &/*parent*/, int first, int last) {
+            [this, model](const QModelIndex& parent, int first, int last) {
+        if (parent.isValid())
+            return;
 
         Q_ASSERT(first >= 0);
         Q_ASSERT(last >= 0);
@@ -575,7 +589,10 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
     });
 
     connect(model, &QAbstractItemModel::rowsAboutToBeRemoved, this,
-            [this, model](const QModelIndex &/*parent*/, int first, int last) {
+            [this, model](const QModelIndex& parent, int first, int last) {
+        if (parent.isValid())
+            return;
+
         Q_ASSERT(first >= 0);
         Q_ASSERT(last >= 0);
 
@@ -676,8 +693,8 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
     });
 
     connect(model, &QAbstractItemModel::rowsRemoved, this,
-            [this](const QModelIndex &/*parent*/, int first, int last) {
-        if (!m_groupingRole)
+            [this](const QModelIndex& parent, int first, int last) {
+        if (!m_groupingRole || parent.isValid())
             return;
 
         int newSize = m_entries.size() - (last - first + 1);
@@ -719,7 +736,8 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
             const QModelIndex& topLeft, const QModelIndex& bottomRight,
             const auto& roles) {
 
-        if (!topLeft.isValid() || !bottomRight.isValid() || !m_groupingRole)
+        if (!topLeft.isValid() || !bottomRight.isValid() || !m_groupingRole
+                || topLeft.parent().isValid())
             return;
 
         auto sourceFirst = topLeft.row();
@@ -767,12 +785,18 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
                                rolesAligned);
     });
 
-    connect(model, &QAbstractItemModel::rowsAboutToBeMoved, this, [this] {
-        this->beginResetModel();
+    connect(model, &QAbstractItemModel::rowsAboutToBeMoved, this,
+            [this](const QModelIndex& sourceParent, int, int,
+                   const QModelIndex& destinationParent) {
+        if (!sourceParent.isValid() || !destinationParent.isValid())
+            this->beginResetModel();
     });
 
-    connect(model, &QAbstractItemModel::rowsMoved, this, [this] {
-        this->endResetModel();
+    connect(model, &QAbstractItemModel::rowsMoved, this,
+            [this](const QModelIndex& sourceParent, int, int,
+                   const QModelIndex& destinationParent) {
+        if (!sourceParent.isValid() || !destinationParent.isValid())
+            this->endResetModel();
     });
 
     connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this] {

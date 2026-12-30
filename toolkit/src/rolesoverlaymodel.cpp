@@ -35,6 +35,9 @@ namespace qtmt {
     Compared to \l WritableProxyModel, which tracks edits of rows (dirty
     state, inserted and removed rows), values here are bound to the key,
     so they don't depend on the identity of source rows across resets.
+
+    When the source model is destroyed, the proxy is reset asynchronously, after
+    returning to the event loop.
 */
 RolesOverlayModel::RolesOverlayModel(QObject* parent)
     : QIdentityProxyModel{parent}
@@ -244,6 +247,18 @@ void RolesOverlayModel::setSourceModel(QAbstractItemModel* model)
         connect(model, &QAbstractItemModel::layoutChanged,
                 this, &RolesOverlayModel::pruneToPresentKeys);
 
+        // Other users of that model may not know yet that it's destroyed, notifying
+        // immediately may lead to accessing it via them.
+        connect(model, &QObject::destroyed, this, [this] {
+            // replaced in the meantime
+            if (sourceModel() != nullptr)
+                return;
+
+            beginResetModel();
+            m_values.clear();
+            endResetModel();
+        }, Qt::QueuedConnection);
+
         // Workaround for QTBUG-57971, roles may be known only after the first
         // insertion
         if (model->roleNames().isEmpty()) {
@@ -276,6 +291,15 @@ QVariant RolesOverlayModel::data(const QModelIndex& index, int role) const
         return m_defaults.value(overlayIt.value());
 
     return get(keyAt(index.row()), overlayIt.value());
+}
+
+QModelIndexList RolesOverlayModel::match(const QModelIndex& start, int role,
+                                         const QVariant& value, int hits,
+                                         Qt::MatchFlags flags) const
+{
+    // QIdentityProxyModel of older Qt versions (e.g. 6.8) searches directly in
+    // the source model, which doesn't have values provided by data().
+    return QAbstractItemModel::match(start, role, value, hits, flags);
 }
 
 void RolesOverlayModel::resetInternalData()

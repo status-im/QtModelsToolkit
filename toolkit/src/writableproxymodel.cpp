@@ -37,6 +37,9 @@ namespace qtmt {
         \li only 1 column (no grid models)
         \li no parent index (no tree models)
     \endlist
+
+    When the source model is destroyed, the proxy is reset asynchronously, after
+    returning to the event loop. Changes made in the proxy are discarded then.
 */
 
 namespace {
@@ -828,6 +831,20 @@ void WritableProxyModel::setSourceModel(QAbstractItemModel* sourceModel)
     connect(sourceModel, &QAbstractItemModel::layoutAboutToBeChanged, this, &WritableProxyModel::onLayoutAboutToBeChanged);
     connect(sourceModel, &QAbstractItemModel::layoutChanged, this, &WritableProxyModel::onLayoutChanged);
 
+    // Other users of that model may not know yet that it's destroyed, notifying
+    // immediately may lead to accessing it via them.
+    connect(sourceModel, &QObject::destroyed, this, [this] {
+        // replaced in the meantime
+        if (this->sourceModel() != nullptr)
+            return;
+
+        beginResetModel();
+        d->clear();
+        d->knownRoles.clear();
+        setDirty(false);
+        endResetModel();
+    }, Qt::QueuedConnection);
+
     endResetModel();
 }
 
@@ -1028,7 +1045,7 @@ void WritableProxyModel::onSourceDataChanged(const QModelIndex& topLeft, const Q
     if (!sourceModel())
         return;
 
-    if (!topLeft.isValid() || !bottomRight.isValid())
+    if (!topLeft.isValid() || !bottomRight.isValid() || topLeft.parent().isValid())
         return;
 
     if (!dirty())
@@ -1214,17 +1231,17 @@ void WritableProxyModel::onRowsMoved(const QModelIndex& sourceParent, int /*sour
     emit layoutChanged();
 }
 
-void WritableProxyModel::onLayoutAboutToBeChanged(const QList<QPersistentModelIndex>& sourceParents, QAbstractItemModel::LayoutChangeHint /*hint*/)
+void WritableProxyModel::onLayoutAboutToBeChanged(const QList<QPersistentModelIndex>& sourceParents, QAbstractItemModel::LayoutChangeHint hint)
 {
     if (!affectsTopLevel(sourceParents))
         return;
 
-    emit layoutAboutToBeChanged();
+    emit layoutAboutToBeChanged({}, hint);
 
     d->storePersitentIndexes();
 }
 
-void WritableProxyModel::onLayoutChanged(const QList<QPersistentModelIndex>& sourceParents, QAbstractItemModel::LayoutChangeHint /*hint*/)
+void WritableProxyModel::onLayoutChanged(const QList<QPersistentModelIndex>& sourceParents, QAbstractItemModel::LayoutChangeHint hint)
 {
     if (!affectsTopLevel(sourceParents))
         return;
@@ -1235,7 +1252,7 @@ void WritableProxyModel::onLayoutChanged(const QList<QPersistentModelIndex>& sou
     d->createProxyToSourceRowMap();
     d->updatePersistentIndexes();
 
-    emit layoutChanged();
+    emit layoutChanged({}, hint);
 
     d->checkForDirtyRemoval({}, {});
 }

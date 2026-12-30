@@ -362,6 +362,73 @@ private slots:
         model.set("a", "pinned", true);
         QCOMPARE(value(model, 0, "pinned"), QVariant(true));
     }
+
+    void sourceModelDestroyed()
+    {
+        auto source = std::make_unique<TestModel>(QList<QPair<QString, QVariantList>> {
+            { "key", { "a", "b", "c" }}, { "name", { "n1", "n2", "n3" }}
+        });
+
+        RolesOverlayModel model;
+        model.setKeyRole("key");
+        model.setSourceModel(source.get());
+        QCOMPARE(model.rowCount(), 3);
+
+        QSignalSpy aboutToBeResetSpy(&model, &QAbstractItemModel::modelAboutToBeReset);
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+
+        source.reset();
+
+        // other users of the source model may be not notified yet
+        QCOMPARE(aboutToBeResetSpy.count(), 0);
+
+        QCoreApplication::processEvents();
+
+        QCOMPARE(aboutToBeResetSpy.count(), 1);
+        QCOMPARE(resetSpy.count(), 1);
+        QCOMPARE(model.sourceModel(), nullptr);
+        QCOMPARE(model.rowCount(), 0);
+    }
+
+    void sourceModelDestroyedAndReplaced()
+    {
+        auto source = std::make_unique<TestModel>(QList<QPair<QString, QVariantList>> {
+            { "key", { "a", "b", "c" }}, { "name", { "n1", "n2", "n3" }}
+        });
+        TestModel source2(QList<QPair<QString, QVariantList>> {
+            { "key", { "a", "b" }}, { "name", { "n4", "n5" }}
+        });
+
+        RolesOverlayModel model;
+        model.setKeyRole("key");
+        model.setSourceModel(source.get());
+
+        source.reset();
+        model.setSourceModel(&source2);
+
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(model.sourceModel(), &source2);
+        QCOMPARE(model.rowCount(), 2);
+    }
+
+    void matchUsesOverlayRoles()
+    {
+        TestModel source({ { "key", { "a", "b" }} });
+        RolesOverlayModel model;
+        model.setKeyRole("key");
+        model.setDefaults({ { "pinned", false } });
+        model.setSourceModel(&source);
+        model.set("b", "pinned", true);
+
+        const auto indexes = model.match(model.index(0, 0), roleId(model, "pinned"),
+                                         true, 1, Qt::MatchExactly);
+
+        QCOMPARE(indexes.size(), 1);
+        QCOMPARE(indexes.first().row(), 1);
+    }
 };
 
 QTEST_MAIN(TestRolesOverlayModel)

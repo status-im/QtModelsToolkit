@@ -20,6 +20,7 @@
 #include <qtmodelstoolkit/testing/modelsignalsspy.h>
 #include <qtmodelstoolkit/testing/modeltestutils.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
+#include <qtmodelstoolkit/testing/treemodel.h>
 
 using namespace qtmt;
 
@@ -1535,6 +1536,152 @@ private slots:
             result << label(i);
 
         QCOMPARE(result, labels);
+    }
+
+    void sourceModelDestroyed()
+    {
+        auto source = std::make_unique<TestModel>(QList<QPair<QString, QVariantList>> {
+            { "key", { "a", "b", "c" }}, { "name", { "n1", "n2", "n3" }}
+        });
+
+        ObjectProxyModel model;
+        model.setSourceModel(source.get());
+        QCOMPARE(model.rowCount(), 3);
+
+        QSignalSpy aboutToBeResetSpy(&model, &QAbstractItemModel::modelAboutToBeReset);
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+
+        source.reset();
+
+        // other users of the source model may be not notified yet
+        QCOMPARE(aboutToBeResetSpy.count(), 0);
+
+        QCoreApplication::processEvents();
+
+        QCOMPARE(aboutToBeResetSpy.count(), 1);
+        QCOMPARE(resetSpy.count(), 1);
+        QCOMPARE(model.sourceModel(), nullptr);
+        QCOMPARE(model.rowCount(), 0);
+    }
+
+    void sourceModelDestroyedAndReplaced()
+    {
+        auto source = std::make_unique<TestModel>(QList<QPair<QString, QVariantList>> {
+            { "key", { "a", "b", "c" }}, { "name", { "n1", "n2", "n3" }}
+        });
+        TestModel source2(QList<QPair<QString, QVariantList>> {
+            { "key", { "a", "b" }}, { "name", { "n4", "n5" }}
+        });
+
+        ObjectProxyModel model;
+        model.setSourceModel(source.get());
+
+        source.reset();
+        model.setSourceModel(&source2);
+
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(model.sourceModel(), &source2);
+        QCOMPARE(model.rowCount(), 2);
+    }
+
+    void nestedRowsTest()
+    {
+        QQmlEngine engine;
+        QQmlComponent delegate(&engine);
+
+        delegate.setData(R"(
+            import QtQml
+
+            QtObject {
+                property string label: "[" + model.name + "]"
+                property int row: model.index
+            }
+        )", QUrl());
+
+        TreeModel source({ "A", "B", "C" });
+
+        ObjectProxyModel model;
+        model.setSourceModel(&source);
+        model.setExpectedRoles({ "name" });
+        model.setExposedRoles({ "label", "row" });
+        model.setDelegate(&delegate);
+
+        const auto labelRole = roleForName(model.roleNames(), "label");
+        const auto rowRole = roleForName(model.roleNames(), "row");
+        const auto labels = [&] {
+            QStringList labels;
+            for (int i = 0; i < model.rowCount(); i++)
+                labels << model.index(i, 0).data(labelRole).toString()
+                          + model.index(i, 0).data(rowRole).toString();
+            return labels.join("");
+        };
+
+        QCOMPARE(labels(), "[A]0[B]1[C]2");
+
+        // changes within the nested level
+        const auto parent = [&source] { return source.index(0, 0); };
+
+        for (int i = 0; i < 6; i++)
+            source.insert(QString::number(i), i, parent());
+
+        source.rename("x", source.index(1, 0, parent()));
+        source.rename("y", source.index(5, 0, parent()));
+        QVERIFY(source.move(0, parent(), 3, parent()));
+        source.remove(1, parent());
+
+        QCOMPARE(labels(), "[A]0[B]1[C]2");
+
+        // from the nested level to the top one, other row objects are kept
+        const auto proxyA = model.proxyObject(0);
+        const auto proxyB = model.proxyObject(1);
+
+        QVERIFY(source.move(0, parent(), 1, {}));
+        QCOMPARE(labels(), "[A]0[x]1[B]2[C]3");
+        QCOMPARE(model.proxyObject(0), proxyA);
+        QCOMPARE(model.proxyObject(2), proxyB);
+
+        // from the top level to the nested one
+        QVERIFY(source.move(2, {}, 0, parent()));
+        QCOMPARE(labels(), "[A]0[x]1[C]2");
+        QCOMPARE(model.proxyObject(0), proxyA);
+
+        source.rename("D", source.index(2, 0));
+        QCOMPARE(labels(), "[A]0[x]1[D]2");
+    }
+
+    void matchUsesExposedRoles()
+    {
+        QQmlEngine engine;
+        QQmlComponent delegate(&engine);
+        delegate.setData(QByteArrayLiteral(R"(
+            import QtQml
+            QtObject {
+                readonly property string name: "new " + model.name
+                readonly property string extra: "extra " + model.name
+            }
+        )"), QUrl());
+
+        ListModelWrapper sourceModel(engine, R"([{ name: "a" }, { name: "b" }])");
+
+        ObjectProxyModel model;
+        model.setSourceModel(sourceModel);
+        model.setExpectedRoles({ QStringLiteral("name") });
+        model.setExposedRoles({ QStringLiteral("name"), QStringLiteral("extra") });
+        model.setDelegate(&delegate);
+
+        const auto find = [&model](const QByteArray& role, const QString& value) {
+            const auto indexes = model.match(model.index(0, 0),
+                                             model.roleNames().key(role), value,
+                                             1, Qt::MatchExactly);
+            return indexes.isEmpty() ? -1 : indexes.first().row();
+        };
+
+        QCOMPARE(find("name", "new b"), 1);
+        QCOMPARE(find("name", "b"), -1);
+        QCOMPARE(find("extra", "extra b"), 1);
     }
 };
 

@@ -67,6 +67,8 @@ private:
     void onRightModelLayoutChanged();
     void onSourceModelReset();
     bool hasLeftModelRoles() const;
+    void onLeftModelDestroyed();
+    void onRightModelDestroyed();
 
     // Value of the join role. Numbers are equal regardless of their type, other
     // values only to values of the same type.

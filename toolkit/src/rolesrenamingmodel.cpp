@@ -32,6 +32,9 @@ namespace qtmt {
         ]
     }
     \endqml
+
+    When the source model is destroyed, the proxy is reset asynchronously, after
+    returning to the event loop.
 */
 
 /*!
@@ -152,6 +155,30 @@ QQmlListProperty<RoleRename> RolesRenamingModel::mapping()
     };
 
     return list;
+}
+
+void RolesRenamingModel::setSourceModel(QAbstractItemModel* model)
+{
+    if (sourceModel() == model)
+        return;
+
+    if (sourceModel() != nullptr)
+        disconnect(sourceModel(), &QObject::destroyed, this, nullptr);
+
+    if (model != nullptr) {
+        // Other users of that model may not know yet that it's destroyed, notifying
+        // immediately may lead to accessing it via them.
+        connect(model, &QObject::destroyed, this, [this] {
+            // replaced in the meantime
+            if (sourceModel() != nullptr)
+                return;
+
+            beginResetModel();
+            endResetModel();
+        }, Qt::QueuedConnection);
+    }
+
+    QIdentityProxyModel::setSourceModel(model);
 }
 
 QHash<int, QByteArray> RolesRenamingModel::roleNames() const

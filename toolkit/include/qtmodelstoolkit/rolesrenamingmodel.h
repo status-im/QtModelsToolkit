@@ -38,6 +38,8 @@ public:
     explicit RolesRenamingModel(QObject* parent = nullptr);
 
     QQmlListProperty<RoleRename> mapping();
+
+    void setSourceModel(QAbstractItemModel* sourceModel) override;
     QHash<int, QByteArray> roleNames() const override;
 
 private:

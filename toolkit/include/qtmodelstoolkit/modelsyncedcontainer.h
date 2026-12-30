@@ -53,18 +53,22 @@ public:
         });
 
         QObject::connect(model, &QAbstractItemModel::rowsAboutToBeMoved,
-                         m_ctx.get(), [this, model] (const QModelIndex& parent)
+                         m_ctx.get(), [this, model] (
+                             const QModelIndex& sourceParent, int, int,
+                             const QModelIndex& destinationParent)
         {
-            if (parent.isValid())
+            if (sourceParent.isValid() && destinationParent.isValid())
                 return;
 
             storePersistentIndexes(model);
         });
 
         QObject::connect(model, &QAbstractItemModel::rowsMoved,
-                         m_ctx.get(), [this, model] (const QModelIndex& parent)
+                         m_ctx.get(), [this, model] (
+                             const QModelIndex& sourceParent, int, int,
+                             const QModelIndex& destinationParent)
         {
-            if (parent.isValid())
+            if (sourceParent.isValid() && destinationParent.isValid())
                 return;
 
             // This implementation is simplified. Can be replaced by faster
@@ -150,7 +154,8 @@ private:
         for (int i = 0; i < m_persistentIndexes.size(); i++) {
             const QModelIndex idx = m_persistentIndexes[i];
 
-            if (!idx.isValid())
+            // removed or moved to a nested level
+            if (!idx.isValid() || idx.parent().isValid())
                 continue;
 
             const int row = idx.row();

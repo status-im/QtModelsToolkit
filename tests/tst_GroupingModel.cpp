@@ -17,6 +17,7 @@
 #include <qtmodelstoolkit/testing/modelsignalsspy.h>
 #include <qtmodelstoolkit/testing/modeltestutils.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
+#include <qtmodelstoolkit/testing/treemodel.h>
 
 using namespace qtmt;
 
@@ -3073,6 +3074,81 @@ private slots:
         source.remove(1);
         QCOMPARE(groups(model), QStringList({ "a1", "c1" }));
         QCOMPARE(dataChangedSpy.count(), 1);
+    }
+
+    // Only top-level rows of a tree model are exposed
+    void nestedRowsTest()
+    {
+        TreeModel source({ "A", "B", "B", "C" });
+
+        GroupingModel model;
+        model.setGroupingRoleName("name");
+        model.setSubmodelRoleName("submodel");
+        model.setSourceModel(&source);
+
+        const auto submodelRole = roleForName(model.roleNames(), "submodel");
+        const auto groups = [&model, submodelRole] {
+            QStringList groups;
+            for (int i = 0; i < model.rowCount(); i++)
+                groups << model.index(i, 0).data(Qt::UserRole).toString()
+                          + QString::number(model.index(i, 0).data(submodelRole)
+                                            .value<QAbstractItemModel*>()->rowCount());
+            return groups.join(" ");
+        };
+
+        QCOMPARE(groups(), "A1 B2 C1");
+
+        ModelSignalsSpy signalsSpy(&model);
+
+        // changes within the nested level
+        const auto parent = [&source] { return source.index(0, 0); };
+
+        for (int i = 0; i < 6; i++)
+            source.insert(QString::number(i), i, parent());
+
+        source.rename("x", source.index(1, 0, parent()));
+        source.rename("y", source.index(5, 0, parent()));
+        QVERIFY(source.move(0, parent(), 3, parent()));
+        source.remove(1, parent());
+
+        QCOMPARE(signalsSpy.count(), 0);
+        QCOMPARE(groups(), "A1 B2 C1");
+
+        // between levels
+        QVERIFY(source.move(0, parent(), 1, {}));
+        QCOMPARE(groups(), "A1 x1 B2 C1");
+
+        QVERIFY(source.move(2, {}, 0, parent()));
+        QCOMPARE(groups(), "A1 x1 B1 C1");
+
+        // changes of the top level are still handled
+        source.insert("C", 4);
+        source.remove(1);
+        QCOMPARE(groups(), "A1 B1 C2");
+    }
+
+    void rowsHaveNoChildrenTest()
+    {
+        TreeModel source({ "A", "A", "B" });
+        source.insert("nested", 0, source.index(0, 0));
+
+        GroupingModel model;
+        model.setSourceModel(&source);
+        QCOMPARE(model.hasChildren(), false);
+
+        model.setGroupingRoleName("name");
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.hasChildren(), true);
+        QCOMPARE(model.rowCount(model.index(0, 0)), 0);
+        QCOMPARE(model.hasChildren(model.index(0, 0)), false);
+
+        const auto submodelRole = roleForName(model.roleNames(), "submodel");
+        const auto submodel = model.index(0, 0).data(submodelRole)
+                .value<QAbstractItemModel*>();
+
+        QCOMPARE(submodel->rowCount(), 2);
+        QCOMPARE(submodel->rowCount(submodel->index(0, 0)), 0);
+        QCOMPARE(submodel->hasChildren(submodel->index(0, 0)), false);
     }
 };
 

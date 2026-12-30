@@ -3,15 +3,19 @@
 #include <QSignalSpy>
 #include <QSortFilterProxyModel>
 #include <QTest>
+#include <QSortFilterProxyModel>
+#include <memory>
 
 #include <numeric>
 
 #include <qtmodelstoolkit/snapshotmodel.h>
 #include <qtmodelstoolkit/writableproxymodel.h>
 
+#include <qtmodelstoolkit/testing/modelsignalsspy.h>
 #include <qtmodelstoolkit/testing/modeltestutils.h>
 #include <qtmodelstoolkit/testing/persistentindexestester.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
+#include <qtmodelstoolkit/testing/treemodel.h>
 
 using namespace qtmt;
 
@@ -1984,6 +1988,127 @@ private slots:
         QCOMPARE(index5.row(), 0);
         QCOMPARE(index6.row(), 3);
         QCOMPARE(index7.row(), 4);
+    }
+
+    void sourceModelDestroyed()
+    {
+        auto source = std::make_unique<TestModel>(QList<QPair<QString, QVariantList>> {
+            { "key", { "a", "b", "c" }}, { "name", { "n1", "n2", "n3" }}
+        });
+
+        WritableProxyModel model;
+        model.setSourceModel(source.get());
+        QCOMPARE(model.rowCount(), 3);
+
+        QVERIFY(model.setData(model.index(1, 0), "edited", 1));
+        QVERIFY(model.remove(0));
+        QCOMPARE(model.dirty(), true);
+
+        QSignalSpy aboutToBeResetSpy(&model, &QAbstractItemModel::modelAboutToBeReset);
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+
+        source.reset();
+
+        // other users of the source model may be not notified yet
+        QCOMPARE(aboutToBeResetSpy.count(), 0);
+
+        QCoreApplication::processEvents();
+
+        QCOMPARE(aboutToBeResetSpy.count(), 1);
+        QCOMPARE(resetSpy.count(), 1);
+        QCOMPARE(model.sourceModel(), nullptr);
+        QCOMPARE(model.dirty(), false);
+        QCOMPARE(model.rowCount(), 0);
+    }
+
+    void sourceModelDestroyedAndReplaced()
+    {
+        auto source = std::make_unique<TestModel>(QList<QPair<QString, QVariantList>> {
+            { "key", { "a", "b", "c" }}, { "name", { "n1", "n2", "n3" }}
+        });
+        TestModel source2(QList<QPair<QString, QVariantList>> {
+            { "key", { "a", "b" }}, { "name", { "n4", "n5" }}
+        });
+
+        WritableProxyModel model;
+        model.setSourceModel(source.get());
+
+        source.reset();
+        model.setSourceModel(&source2);
+
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(model.sourceModel(), &source2);
+        QCOMPARE(model.rowCount(), 2);
+    }
+
+    void layoutChangeHintIsForwardedTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3 }}, { "name", { "a", "b", "c" }}
+        });
+
+        QSortFilterProxyModel sorted;
+        sorted.setSourceModel(&source);
+        sorted.setSortRole(1);
+        sorted.sort(0);
+
+        WritableProxyModel model;
+        model.setSourceModel(&sorted);
+
+        // rows inserted, edited and removed in the proxy don't matter
+        QVERIFY(model.setData(model.index(0, 0), 10, 0));
+        QVERIFY(model.remove(1));
+        QCOMPARE(model.insert(2, {{ "id", 4 }, { "name", "d" }}), true);
+
+        QSignalSpy aboutToBeChangedSpy(&model, &QAbstractItemModel::layoutAboutToBeChanged);
+        QSignalSpy changedSpy(&model, &QAbstractItemModel::layoutChanged);
+        const auto hint = [](const QSignalSpy& spy) {
+            return spy.last().at(1).value<QAbstractItemModel::LayoutChangeHint>();
+        };
+
+        sorted.sort(0, Qt::DescendingOrder);
+
+        QCOMPARE(aboutToBeChangedSpy.count(), 1);
+        QCOMPARE(changedSpy.count(), 1);
+        QCOMPARE(hint(aboutToBeChangedSpy), QAbstractItemModel::VerticalSortHint);
+        QCOMPARE(hint(changedSpy), QAbstractItemModel::VerticalSortHint);
+        QCOMPARE(model.index(0, 0).data(1), "c");
+
+        // no hint from the source
+        emit sorted.layoutAboutToBeChanged();
+        emit sorted.layoutChanged();
+        QCOMPARE(hint(aboutToBeChangedSpy), QAbstractItemModel::NoLayoutChangeHint);
+        QCOMPARE(hint(changedSpy), QAbstractItemModel::NoLayoutChangeHint);
+    }
+
+    // Only top-level rows of a tree model are exposed
+    void nestedRowsTest()
+    {
+        TreeModel source({ "A", "B" });
+
+        WritableProxyModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setSourceModel(&source);
+
+        ModelSignalsSpy signalsSpy(&model);
+        const auto parent = source.index(0, 0);
+
+        for (int i = 0; i < 4; i++)
+            source.insert(QString::number(i), i, parent);
+
+        source.rename("x", source.index(1, 0, parent));
+        source.rename("y", source.index(3, 0, parent));
+        source.remove(0, parent);
+
+        QCOMPARE(signalsSpy.count(), 0);
+        QCOMPARE(model.rowCount(), 2);
+
+        // changes of the top level are still handled
+        source.rename("C", source.index(0, 0));
+        QCOMPARE(signalsSpy.dataChangedSpy.count(), 1);
     }
 };
 

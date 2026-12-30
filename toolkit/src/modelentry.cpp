@@ -3,6 +3,8 @@
 #include "qtmodelstoolkit/snapshotmodel.h"
 #include "qtmodelstoolkit/snapshotobject.h"
 
+#include <QDebug>
+
 namespace qtmt {
 
 /*!
@@ -39,7 +41,9 @@ QQmlPropertyMap* ModelEntry::item() const
 /*!
     \qmlproperty any ModelEntry::sourceModel
 
-    The source model to get the item from.
+    The source model to get the item from. When the model is destroyed, the
+    property is set to null and the item is cleared, even if it's cached. It
+    happens asynchronously, after returning to the event loop.
 */
 QAbstractItemModel* ModelEntry::sourceModel() const
 {
@@ -141,13 +145,22 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
     connect(m_sourceModel, &QAbstractItemModel::modelAboutToBeReset, this, &ModelEntry::onModelAboutToBeReset);
     connect(m_sourceModel, &QAbstractItemModel::modelReset, this, &ModelEntry::findOrDropItem);
     connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
-            [this](const QModelIndex& /*parent*/, int first, int last) {
+            [this](const QModelIndex& parent, int first, int last) {
+        if(parent.isValid()) return;
+
         if(m_index.isValid())
             setRow(m_index.row());
         else
             setIndex(findIndexInRange(first, last + 1));
     });
-    connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this, [this]() { setRow(m_index.row()); });
+    connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this,
+            [this](const QModelIndex& sourceParent, int, int, const QModelIndex& destinationParent) {
+        if(sourceParent.isValid() != destinationParent.isValid())
+            qWarning() << "ModelEntry: moving rows between the top level and nested levels of the source model "
+                          "is not supported.";
+
+        setRow(m_index.row());
+    });
     connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this, [this]() {
         setRow(m_index.row());
 
@@ -161,8 +174,8 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
     connect(m_sourceModel,
             &QAbstractItemModel::rowsAboutToBeRemoved,
             this,
-            [this](const QModelIndex& /*parent*/, int first, int last) {
-                if(!m_index.isValid()) return;
+            [this](const QModelIndex& parent, int first, int last) {
+                if(!m_index.isValid() || parent.isValid()) return;
 
                 if(m_index.row() < first || m_index.row() > last) return;
 
@@ -181,6 +194,9 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
             &QAbstractItemModel::dataChanged,
             this,
             [this](const QModelIndex& topLeft, const QModelIndex& bottomRight, const auto& roles) {
+
+                if(topLeft.parent().isValid())
+                    return;
 
                 // the tracked row is not affected
                 if(m_index.isValid() && (m_index.row() < topLeft.row() || m_index.row() > bottomRight.row()))
@@ -219,6 +235,7 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
         else
             findOrDropItem();
     });
+    connect(m_sourceModel, &QObject::destroyed, this, &ModelEntry::onSourceModelDestroyed, Qt::QueuedConnection);
 
     emit sourceModelChanged();
 }
@@ -466,6 +483,19 @@ void ModelEntry::findOrDropItem()
 
     m_snapshots.clear();
     m_snapshotsOwner.reset();
+}
+
+// Called via queued connection. Other users of that model may not know yet that
+// it's destroyed, notifying immediately may lead to accessing it via them.
+void ModelEntry::onSourceModelDestroyed()
+{
+    // replaced in the meantime
+    if(m_sourceModel) return;
+
+    resetCachedItem();
+    findOrDropItem();
+
+    emit sourceModelChanged();
 }
 
 void ModelEntry::takeSnapshots()

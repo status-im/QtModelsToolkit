@@ -16,6 +16,7 @@
 #include <qtmodelstoolkit/testing/modeltestutils.h>
 #include <qtmodelstoolkit/testing/persistentindexestester.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
+#include <qtmodelstoolkit/testing/treemodel.h>
 
 #include <utility>
 
@@ -1504,6 +1505,167 @@ private slots:
         model.syncOrder();
         model.move(0, 1);
         QCOMPARE(names(), "DCB");
+    }
+
+    void layoutChangeHintIsForwardedTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3 }}, { "name", { "a", "b", "c" }}
+        });
+
+        QSortFilterProxyModel sorted;
+        sorted.setSourceModel(&source);
+        sorted.setSortRole(1);
+        sorted.sort(0);
+
+        MovableModel model;
+        model.setSourceModel(&sorted);
+
+        QSignalSpy aboutToBeChangedSpy(&model, &QAbstractItemModel::layoutAboutToBeChanged);
+        QSignalSpy changedSpy(&model, &QAbstractItemModel::layoutChanged);
+        const auto hint = [](const QSignalSpy& spy) {
+            return spy.last().at(1).value<QAbstractItemModel::LayoutChangeHint>();
+        };
+
+        sorted.sort(0, Qt::DescendingOrder);
+
+        QCOMPARE(aboutToBeChangedSpy.count(), 1);
+        QCOMPARE(changedSpy.count(), 1);
+        QCOMPARE(hint(aboutToBeChangedSpy), QAbstractItemModel::VerticalSortHint);
+        QCOMPARE(hint(changedSpy), QAbstractItemModel::VerticalSortHint);
+        QCOMPARE(model.index(0, 0).data(1), "c");
+
+        // no hint from the source
+        emit sorted.layoutAboutToBeChanged();
+        emit sorted.layoutChanged();
+        QCOMPARE(hint(aboutToBeChangedSpy), QAbstractItemModel::NoLayoutChangeHint);
+        QCOMPARE(hint(changedSpy), QAbstractItemModel::NoLayoutChangeHint);
+    }
+
+    // Only top-level rows of a tree model are exposed
+    void nestedRowsTest_data()
+    {
+        QTest::addColumn<bool>("synced");
+
+        QTest::newRow("synced") << true;
+        QTest::newRow("desynced") << false;
+    }
+
+    void nestedRowsTest()
+    {
+        QFETCH(bool, synced);
+
+        TreeModel source({ "A", "B", "C" });
+
+        MovableModel model;
+        model.setSourceModel(&source);
+
+        if (!synced)
+            model.move(0, 1);
+
+        const auto names = [&model] {
+            QStringList names;
+            for (int i = 0; i < model.rowCount(); i++)
+                names << model.index(i, 0).data(Qt::UserRole).toString();
+            return names.join("");
+        };
+
+        QAbstractItemModelTester tester(&model);
+        ModelSignalsSpy signalsSpy(&model);
+
+        // changes within the nested level
+        const auto parent = [&source] { return source.index(0, 0); };
+
+        for (int i = 0; i < 6; i++)
+            source.insert(QString::number(i), i, parent());
+
+        source.rename("x", source.index(1, 0, parent()));
+        source.rename("y", source.index(5, 0, parent()));
+        QVERIFY(source.move(0, parent(), 3, parent()));
+        source.remove(1, parent());
+
+        QCOMPARE(signalsSpy.count(), 0);
+        QCOMPARE(names(), synced ? "ABC" : "BAC");
+
+        // changes of the top level are still handled
+        source.insert("D", 3);
+        source.rename("E", source.index(1, 0));
+        source.remove(0);
+
+        QCOMPARE(names(), "ECD");
+        QCOMPARE(signalsSpy.rowsInsertedSpy.count(), 1);
+        QCOMPARE(signalsSpy.dataChangedSpy.count(), 1);
+        QCOMPARE(signalsSpy.rowsRemovedSpy.count(), 1);
+    }
+
+    void movingRowsBetweenLevelsTest_data()
+    {
+        nestedRowsTest_data();
+    }
+
+    // Not supported, content may be outdated until the source is reset
+    void movingRowsBetweenLevelsTest()
+    {
+        QFETCH(bool, synced);
+
+        TreeModel source({ "A", "B", "C" });
+        source.insert("D", 0, source.index(0, 0));
+        source.insert("E", 1, source.index(0, 0));
+
+        MovableModel model;
+        model.setSourceModel(&source);
+
+        if (!synced)
+            model.move(0, 1);
+
+        const auto names = [&model] {
+            QStringList names;
+            for (int i = 0; i < model.rowCount(); i++)
+                names << model.index(i, 0).data(Qt::UserRole).toString();
+            return names.join("");
+        };
+
+        ModelSignalsSpy signalsSpy(&model);
+
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(
+                                 "MovableModel: moving rows between the top level .*"));
+        QVERIFY(source.move(0, source.index(0, 0), 3, {}));
+
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(
+                                 "MovableModel: moving rows between the top level .*"));
+        QVERIFY(source.move(0, source.index(0, 0), 4, {}));
+
+        QCOMPARE(signalsSpy.count(), 0);
+
+        // no crash on further changes
+        source.insert("F", 5);
+        names();
+        source.remove(5);
+        names();
+
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression(
+                                 "MovableModel: moving rows between the top level .*"));
+        QVERIFY(source.move(0, {}, 0, source.index(1, 0)));
+        names();
+
+        source.reset();
+        QCOMPARE(names(), "BCDE");
+    }
+
+    void rowsHaveNoChildrenTest()
+    {
+        TreeModel source({ "A", "A", "B" });
+        source.insert("nested", 0, source.index(0, 0));
+
+        MovableModel model;
+        model.setSourceModel(&source);
+
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.rowCount(model.index(0, 0)), 0);
+
+        model.desyncOrder();
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.rowCount(model.index(0, 0)), 0);
     }
 };
 

@@ -39,7 +39,20 @@ protected slots:
     void resetInternalData() override;
 
 private:
-    // source signals handling for synced state
+    // source signals handling for synced state, only for top-level rows
+    void syncedSourceRowsAboutToBeInserted(const QModelIndex& parent, int first,
+                                           int last);
+    void syncedSourceRowsInserted(const QModelIndex& parent);
+    void syncedSourceRowsAboutToBeRemoved(const QModelIndex& parent, int first,
+                                          int last);
+    void syncedSourceRowsRemoved(const QModelIndex& parent);
+    void syncedSourceRowsAboutToBeMoved(const QModelIndex& sourceParent,
+                                        int sourceStart, int sourceEnd,
+                                        const QModelIndex& destinationParent,
+                                        int destinationRow);
+    void syncedSourceRowsMoved(const QModelIndex& sourceParent, int sourceStart,
+                               int sourceEnd,
+                               const QModelIndex& destinationParent);
     void syncedSourceDataChanged(const QModelIndex& topLeft,
                            const QModelIndex& bottomRight,
                            const QVector<int>& roles);

@@ -104,8 +104,8 @@ private:
     void disconnectModelSlots(int index);
 
     bool isLayoutChangeInProgress() const;
-    void beginSourceLayoutChange(int sourceIndex);
-    void endSourceLayoutChange(int sourceIndex);
+    void beginSourceLayoutChange(int sourceIndex, LayoutChangeHint hint);
+    void endSourceLayoutChange(int sourceIndex, LayoutChangeHint hint);
 
     void replaceSourceRows(int sourceIndex);
 

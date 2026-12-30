@@ -146,7 +146,8 @@ private:
         \li balancesCount - row count of the submodel
     \endlist
 
-
+    When the source model is destroyed, the proxy is reset asynchronously, after
+    returning to the event loop.
 */
 ObjectProxyModel::ObjectProxyModel(QObject* parent)
     : QIdentityProxyModel{parent}
@@ -176,6 +177,15 @@ QVariant ObjectProxyModel::data(const QModelIndex& index, int role) const
     }
 
     return QIdentityProxyModel::data(index, role);
+}
+
+QModelIndexList ObjectProxyModel::match(const QModelIndex& start, int role,
+                                        const QVariant& value, int hits,
+                                        Qt::MatchFlags flags) const
+{
+    // QIdentityProxyModel of older Qt versions (e.g. 6.8) searches directly in
+    // the source model, which doesn't have values provided by data().
+    return QAbstractItemModel::match(start, role, value, hits, flags);
 }
 
 void ObjectProxyModel::setSourceModel(QAbstractItemModel* model)
@@ -211,6 +221,10 @@ void ObjectProxyModel::setSourceModel(QAbstractItemModel* model)
         if (!topLeft.isValid() || !bottomRight.isValid())
             return;
 
+        // Row objects exist only for top-level rows
+        if (topLeft.parent().isValid())
+            return;
+
         // Empty list of roles means that any role may have changed.
         const auto isChanged = [&roles](int role) {
             return roles.isEmpty() || roles.contains(role);
@@ -239,6 +253,17 @@ void ObjectProxyModel::setSourceModel(QAbstractItemModel* model)
             }
         }
     });
+
+    // Other users of that model may not know yet that it's destroyed, notifying
+    // immediately may lead to accessing it via them.
+    connect(model, &QObject::destroyed, this, [this] {
+        // replaced in the meantime
+        if (sourceModel() != nullptr)
+            return;
+
+        beginResetModel();
+        endResetModel();
+    }, Qt::QueuedConnection);
 
     // Workaround for QTBUG-57971
     if (model->roleNames().isEmpty())

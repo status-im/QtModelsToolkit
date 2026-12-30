@@ -62,6 +62,7 @@ protected:
     bool itemHasCorrectRoles() const;
     void onModelAboutToBeReset();
     void findOrDropItem();
+    void onSourceModelDestroyed();
     void takeSnapshots();
     void cacheItem();
     void findOtherItem();

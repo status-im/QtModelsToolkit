@@ -560,6 +560,59 @@ private slots:
         QVERIFY(!index.isValid());
     }
 
+    void sourceModelDestroyed()
+    {
+        auto source = std::make_unique<TestModel>(QList<QPair<QString, QVariantList>> {
+            { "key", { "a", "b", "c" }}, { "name", { "n1", "n2", "n3" }}
+        });
+
+        KeySetFilterModel model;
+        model.setKeyRoleName("key");
+        model.setKeys({ "a", "b", "c" });
+        model.setSourceModel(source.get());
+        QCOMPARE(model.rowCount(), 3);
+
+        QSignalSpy aboutToBeResetSpy(&model, &QAbstractItemModel::modelAboutToBeReset);
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+
+        source.reset();
+
+        // other users of the source model may be not notified yet
+        QCOMPARE(aboutToBeResetSpy.count(), 0);
+
+        QCoreApplication::processEvents();
+
+        QCOMPARE(aboutToBeResetSpy.count(), 1);
+        QCOMPARE(resetSpy.count(), 1);
+        QCOMPARE(model.sourceModel(), nullptr);
+        QCOMPARE(model.rowCount(), 0);
+    }
+
+    void sourceModelDestroyedAndReplaced()
+    {
+        auto source = std::make_unique<TestModel>(QList<QPair<QString, QVariantList>> {
+            { "key", { "a", "b", "c" }}, { "name", { "n1", "n2", "n3" }}
+        });
+        TestModel source2(QList<QPair<QString, QVariantList>> {
+            { "key", { "a", "b" }}, { "name", { "n4", "n5" }}
+        });
+
+        KeySetFilterModel model;
+        model.setKeyRoleName("key");
+        model.setKeys({ "a", "b", "c" });
+        model.setSourceModel(source.get());
+
+        source.reset();
+        model.setSourceModel(&source2);
+
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+        QCoreApplication::processEvents();
+
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(model.sourceModel(), &source2);
+        QCOMPARE(model.rowCount(), 2);
+    }
+
 private:
     struct SwapResult {
         int removed = 0;
