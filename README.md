@@ -126,6 +126,10 @@ Build flags:
 ./demoapp/demo-app
 ```
 
+The demo app presents every model and utility with interactive examples. They
+also show the most important part of the code and the emitted signals. The
+examples are located in `demoapp/examples`.
+
 #### Running tests
 ```bash
 ctest --output-on-failure --test-dir tests
