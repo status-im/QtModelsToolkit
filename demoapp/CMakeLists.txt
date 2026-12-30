@@ -56,6 +56,7 @@ qt_add_qml_module(demo-app
     examples/KeySetFilterModelSwapping.qml
     examples/LeftJoinModelBasics.qml
     examples/LeftJoinModelRolesToJoin.qml
+    examples/ModelChangeTrackerBasics.qml
     examples/ModelCountBasics.qml
     examples/ModelEntryBasics.qml
     examples/ModelEntryCaching.qml
