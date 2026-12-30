@@ -1,13 +1,17 @@
 #include <QAbstractItemModelTester>
 #include <QAbstractListModel>
 #include <QSignalSpy>
+#include <QSortFilterProxyModel>
 #include <QTest>
+
+#include <numeric>
 
 #include <qtmodelstoolkit/snapshotmodel.h>
 #include <qtmodelstoolkit/writableproxymodel.h>
 
 #include <qtmodelstoolkit/testing/modeltestutils.h>
 #include <qtmodelstoolkit/testing/persistentindexestester.h>
+#include <qtmodelstoolkit/testing/testmodel.h>
 
 using namespace qtmt;
 
@@ -18,13 +22,14 @@ class TestSourceModel : public QAbstractListModel
 {
 
 public:
-    explicit TestSourceModel(QList<QPair<QString, QVariantList>> data)
-        : m_data(std::move(data))
+    explicit TestSourceModel(QList<QPair<QString, QVariantList>> data,
+                             int firstRole = 0)
+        : m_data(std::move(data)), m_firstRole(firstRole)
     {
         m_roles.reserve(m_data.size());
 
         for (auto i = 0; i < m_data.size(); i++)
-            m_roles.insert(i, m_data.at(i).first.toUtf8());
+            m_roles.insert(m_firstRole + i, m_data.at(i).first.toUtf8());
     }
 
     int rowCount(const QModelIndex& parent) const override
@@ -38,6 +43,8 @@ public:
 
     QVariant data(const QModelIndex& index, int role) const override
     {
+        role -= m_firstRole;
+
         if (!index.isValid() || role < 0 || role >= m_data.size())
             return {};
 
@@ -94,6 +101,19 @@ public:
 
         endMoveRows();
         return true;
+    }
+
+    // sets values of many rows and roles, notifies with a single dataChanged
+    void update(int first, const QMap<int, QVariantList>& values)
+    {
+        const auto count = values.first().size();
+
+        for (auto it = values.begin(); it != values.end(); ++it)
+            for (int i = 0; i < count; i++)
+                m_data[it.key()].second[first + i] = it.value().at(i);
+
+        emit dataChanged(index(first, 0), index(first + count - 1, 0),
+                         values.keys());
     }
 
     void insert(int index, QVariantList row)
@@ -157,6 +177,7 @@ public:
 private:
     QList<QPair<QString, QVariantList>> m_data;
     QHash<int, QByteArray> m_roles;
+    int m_firstRole = 0;
 };
 
 } // anonymous namespace
@@ -620,6 +641,207 @@ private slots:
         QCOMPARE(modelResetSpy.count(), 0);
         QCOMPARE(dataChangedSpy.count(), 0);
         QCOMPARE(rowsInsertedSpy.count(), 0);
+    }
+
+    void allRolesAreKeptAfterSourceModelRemove_data()
+    {
+        QTest::addColumn<int>("firstRole");
+        QTest::addColumn<bool>("reset");
+
+        // roles used by most of models, not covered by default itemData()
+        const int userRole = Qt::UserRole + 1;
+
+        QTest::newRow("removal, roles from 0") << 0 << false;
+        QTest::newRow("removal, user roles") << userRole << false;
+        QTest::newRow("reset, roles from 0") << 0 << true;
+        QTest::newRow("reset, user roles") << userRole << true;
+    }
+
+    void allRolesAreKeptAfterSourceModelRemove()
+    {
+        QFETCH(int, firstRole);
+        QFETCH(bool, reset);
+
+        TestSourceModel sourceModel({
+           { "title", { "Token 1", "Token 2" }},
+           { "communityId", { "community_1", "community_2" }},
+           { "color", { "red", "green" }}
+        }, firstRole);
+
+        WritableProxyModel model;
+        model.setSourceModel(&sourceModel);
+
+        QVERIFY(model.set(1, {{ "title", "Token 2.1" }}));
+
+        if (reset)
+            sourceModel.reset();
+        else
+            sourceModel.remove(0, 2);
+
+        const QVariantMap expected {
+            { "title", "Token 2.1" },
+            { "communityId", "community_2" },
+            { "color", "green" }
+        };
+
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(model.get(0), expected);
+        QCOMPARE(model.getInsertedItems(), QVariantList{ expected });
+    }
+
+    void updatedAndRemovedRowIsNotRestored_data()
+    {
+        QTest::addColumn<bool>("reset");
+
+        QTest::newRow("removal") << false;
+        QTest::newRow("reset") << true;
+    }
+
+    void updatedAndRemovedRowIsNotRestored()
+    {
+        QFETCH(bool, reset);
+
+        TestSourceModel sourceModel({
+           { "title", { "Token 1", "Token 2", "Token 3" }},
+           { "communityId", { "community_1", "community_2", "community_3" }}
+        });
+
+        WritableProxyModel model;
+        model.setSourceModel(&sourceModel);
+
+        // row edited and then removed in the proxy
+        QVERIFY(model.setData(model.index(1, 0), "Token 2.1", 0));
+        QVERIFY(model.remove(1));
+        QCOMPARE(model.rowCount(), 2);
+
+        if (reset) {
+            sourceModel.reset();
+            QCOMPARE(model.rowCount(), 0);
+        } else {
+            sourceModel.remove(1);
+            QCOMPARE(model.rowCount(), 2);
+            QCOMPARE(model.index(0, 0).data(0), "Token 1");
+            QCOMPARE(model.index(1, 0).data(0), "Token 3");
+        }
+
+        QCOMPARE(model.getInsertedItems(), QVariantList{});
+        QCOMPARE(model.dirty(), false);
+    }
+
+    void modifiedRowsAreKeptAfterSourceModelReset_data()
+    {
+        QTest::addColumn<int>("count");
+        QTest::addColumn<QList<int>>("inserted");
+        QTest::addColumn<QList<int>>("edited");
+
+        QTest::newRow("first two") << 4 << QList<int>{} << QList<int>{ 0, 1 };
+        QTest::newRow("first and last") << 4 << QList<int>{} << QList<int>{ 0, 3 };
+        QTest::newRow("scattered") << 4 << QList<int>{} << QList<int>{ 1, 3 };
+        QTest::newRow("all") << 4 << QList<int>{} << QList<int>{ 0, 1, 2, 3 };
+        QTest::newRow("inserted") << 4 << QList<int>{ 0, 3, 6 } << QList<int>{};
+        QTest::newRow("inserted and edited")
+                << 4 << QList<int>{ 0, 3 } << QList<int>{ 1, 5 };
+
+        QList<int> manyRows(100);
+        std::iota(manyRows.begin(), manyRows.end(), 0);
+        QTest::newRow("many") << 100 << QList<int>{} << manyRows;
+    }
+
+    void modifiedRowsAreKeptAfterSourceModelReset()
+    {
+        QFETCH(int, count);
+        QFETCH(QList<int>, inserted);
+        QFETCH(QList<int>, edited);
+
+        QVariantList titles;
+
+        for (int i = 0; i < count; i++)
+            titles << QString("Token %1").arg(i);
+
+        for (bool toEmpty : { true, false }) {
+            TestSourceModel sourceModel({{ "title", titles }, { "id", titles }});
+
+            WritableProxyModel model;
+            QAbstractItemModelTester tester(&model);
+            model.setSourceModel(&sourceModel);
+
+            for (int row : inserted)
+                QVERIFY(model.insert(row, {{ "title", "New" },
+                                           { "id", QString("New %1").arg(row) }}));
+
+            for (int row : edited)
+                QVERIFY(model.setData(model.index(row, 0), "Edited", 0));
+
+            // modified rows are moved to the beginning, in the same order
+            QStringList expected;
+
+            for (int i = 0; i < model.rowCount(); i++) {
+                const auto title = model.index(i, 0).data(0).toString();
+
+                if (title == "New" || title == "Edited")
+                    expected << model.index(i, 0).data(1).toString();
+            }
+
+            QCOMPARE(expected.size(), inserted.size() + edited.size());
+
+            QVariantList newTitles;
+
+            if (!toEmpty)
+                newTitles << "Other 1" << "Other 2";
+
+            sourceModel.reset({{ "title", newTitles }, { "id", newTitles }});
+
+            for (const auto& title : std::as_const(newTitles))
+                expected << title.toString();
+
+            QStringList ids;
+
+            for (int i = 0; i < model.rowCount(); i++)
+                ids << model.index(i, 0).data(1).toString();
+
+            QCOMPARE(ids, expected);
+            QCOMPARE(model.getInsertedItems().size(),
+                     inserted.size() + edited.size());
+            QCOMPARE(model.dirty(), true);
+        }
+    }
+
+    void rolesOfSourceModelChange()
+    {
+        TestModel sourceModel;
+        TestModel otherModel({{ "a", { "a1" }}, { "b", { "b1" }}});
+
+        WritableProxyModel model;
+        model.setSourceModel(&otherModel);
+        QCOMPARE(model.index(0, 0).data(1), "b1");
+
+        // different source model
+        model.setSourceModel(&sourceModel);
+        QCOMPARE(model.rowCount(), 0);
+
+        // roles appear with the first insertion
+        sourceModel.appendAndInitRoles({{ "a", { "a1", "a2" }}});
+        QCOMPARE(model.index(1, 0).data(0), "a2");
+        QCOMPARE(model.index(1, 0).data(1), QVariant());
+
+        // roles are changed on reset
+        sourceModel.reset({{ "a", { "a3" }}, { "b", { "b3" }}});
+        QCOMPARE(model.index(0, 0).data(0), "a3");
+        QCOMPARE(model.index(0, 0).data(1), "b3");
+
+        // role unknown to the source is not exposed, even if set
+        QVERIFY(model.setData(model.index(0, 0), "x", 5));
+        QCOMPARE(model.index(0, 0).data(5), QVariant());
+
+        // role removed on reset is not exposed, also for rows kept in the proxy
+        QVERIFY(model.setData(model.index(0, 0), "b3_", 1));
+        QCOMPARE(model.index(0, 0).data(1), "b3_");
+
+        sourceModel.reset({{ "a", { "a4" }}});
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.index(0, 0).data(0), "a3");
+        QCOMPARE(model.index(0, 0).data(1), QVariant());
+        QCOMPARE(model.index(1, 0).data(0), "a4");
     }
 
     void updatedDataIsKeptAfterSourceModelResetToEmpty()
@@ -1462,6 +1684,306 @@ private slots:
         QCOMPARE(model->data(model->index(0, 0), 2), {});
 
         delete model;
+    }
+
+    void editedItemsWhenRowsAreInsertedAndRemovedTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3, 4 }}, { "name", { "a", "b", "c", "d" }}
+        });
+
+        WritableProxyModel model;
+        model.setSourceModel(&source);
+
+        QVERIFY(model.remove(0));
+        QVERIFY(model.set(0, {{ "name", "b2" }}));
+
+        const QVariantList expected { QVariantMap {{ "id", 2 }, { "name", "b2" }} };
+        QCOMPARE(model.getEditedItems(), expected);
+
+        QVERIFY(model.insert(0, {{ "id", 5 }, { "name", "e" }}));
+        QVERIFY(model.insert(0, {{ "id", 6 }, { "name", "f" }}));
+        QCOMPARE(model.getEditedItems(), expected);
+
+        // edited and then removed
+        QVERIFY(model.set(3, {{ "name", "c2" }}));
+        QCOMPARE(model.getEditedItems().size(), 2);
+        QVERIFY(model.remove(3));
+        QCOMPARE(model.getEditedItems(), expected);
+        QCOMPARE(model.getRemovedItems().size(), 2);
+    }
+
+    void manySourceRowsRemovedWhenSomeAreEditedTest_data()
+    {
+        QTest::addColumn<QList<int>>("editedRows");
+        QTest::addColumn<int>("first");
+        QTest::addColumn<int>("count");
+        QTest::addColumn<QStringList>("expected");
+
+        QTest::newRow("first") << QList<int> { 0 } << 0 << 5
+                               << QStringList { "a*" };
+        QTest::newRow("second") << QList<int> { 1 } << 0 << 5
+                                << QStringList { "b*" };
+        QTest::newRow("middle") << QList<int> { 2 } << 0 << 5
+                                << QStringList { "c*" };
+        QTest::newRow("last") << QList<int> { 4 } << 0 << 5
+                              << QStringList { "e*" };
+        QTest::newRow("two") << QList<int> { 1, 3 } << 0 << 5
+                             << QStringList { "b*", "d*" };
+        QTest::newRow("all") << QList<int> { 0, 1, 2, 3, 4 } << 0 << 5
+                             << QStringList { "a*", "b*", "c*", "d*", "e*" };
+        QTest::newRow("not all removed") << QList<int> { 2 } << 1 << 3
+                                         << QStringList { "a", "c*", "e" };
+    }
+
+    void manySourceRowsRemovedWhenSomeAreEditedTest()
+    {
+        QFETCH(QList<int>, editedRows);
+        QFETCH(int, first);
+        QFETCH(int, count);
+        QFETCH(QStringList, expected);
+
+        TestSourceModel source({{ "name", { "a", "b", "c", "d", "e" }}});
+
+        WritableProxyModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setSourceModel(&source);
+
+        for (int row : editedRows) {
+            const auto index = model.index(row, 0);
+            QVERIFY(model.setData(index, index.data(0).toString() + "*", 0));
+        }
+
+        const auto names = [&model] {
+            QStringList result;
+
+            for (int i = 0; i < model.rowCount(); i++)
+                result << model.index(i, 0).data(0).toString();
+
+            return result;
+        };
+
+        // content restored only from the signals must be always up to date
+        auto restored = names();
+
+        connect(&model, &QAbstractItemModel::rowsRemoved, &model,
+                [&](const QModelIndex&, int first, int last) {
+            restored.remove(first, last - first + 1);
+            QCOMPARE(names(), restored);
+        });
+
+        QSignalSpy insertedSpy(&model, &QAbstractItemModel::rowsInserted);
+        QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+
+        source.remove(first, count);
+
+        QCOMPARE(names(), expected);
+        QCOMPARE(restored, expected);
+        QCOMPARE(insertedSpy.count(), 0);
+        QCOMPARE(resetSpy.count(), 0);
+        QCOMPARE(model.getRemovedItems().size(), 0);
+        QCOMPARE(model.getInsertedItems().size(), editedRows.size());
+        QCOMPARE(model.dirty(), true);
+    }
+
+    void dirtyNotChangedWhenSourceRowRemovedTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3, 4 }}, { "name", { "a", "b", "c", "d" }}
+        });
+
+        WritableProxyModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setSourceModel(&source);
+
+        QSignalSpy dirtySpy(&model, &WritableProxyModel::dirtyChanged);
+
+        // nothing modified
+        source.remove(1);
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.dirty(), false);
+        QCOMPARE(dirtySpy.count(), 0);
+
+        // another row modified
+        QVERIFY(model.setData(model.index(0, 0), 10, 0));
+        QCOMPARE(model.dirty(), true);
+        QCOMPARE(dirtySpy.count(), 1);
+
+        source.remove(2);
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.dirty(), true);
+        QCOMPARE(dirtySpy.count(), 1);
+    }
+
+    void sourceDataChangesWhenProxyIsModifiedTest()
+    {
+        using Ranges = QList<std::pair<int, int>>;
+
+        TestSourceModel source({
+            { "name", { "a", "b", "c", "d", "e" }}, { "price", { "1", "2", "3", "4", "5" }}
+        });
+
+        WritableProxyModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setSourceModel(&source);
+
+        Ranges ranges;
+        connect(&model, &QAbstractItemModel::dataChanged, &model,
+                [&ranges](const QModelIndex& topLeft, const QModelIndex& bottomRight) {
+            ranges.append({ topLeft.row(), bottomRight.row() });
+        });
+
+        const auto changedRanges = [&ranges] { return std::exchange(ranges, {}); };
+
+        // rows removed in the proxy: b c d e
+        QVERIFY(model.remove(0));
+        source.update(4, {{ 0, { "e2" }}});
+        QCOMPARE(model.index(3, 0).data(0), "e2");
+        QCOMPARE(changedRanges(), (Ranges {{ 3, 3 }}));
+
+        source.update(0, {{ 0, { "a2" }}});
+        QCOMPARE(changedRanges(), Ranges {});
+
+        source.update(0, {{ 0, { "a", "b", "c", "d", "e" }}});
+        QCOMPARE(changedRanges(), (Ranges {{ 0, 3 }}));
+
+        // rows inserted in the proxy: b c - d e
+        QVERIFY(model.insertRows(2, 1));
+        source.update(3, {{ 0, { "d2" }}});
+        QCOMPARE(model.index(3, 0).data(0), "d2");
+        QCOMPARE(changedRanges(), (Ranges {{ 3, 3 }}));
+
+        source.update(0, {{ 0, { "a", "b", "c", "d", "e" }}});
+        QCOMPARE(changedRanges(), (Ranges {{ 0, 1 }, { 3, 4 }}));
+
+        // single row before the edited one
+        model.revert();
+        QVERIFY(model.setData(model.index(1, 0), "x", 0));
+        QCOMPARE(changedRanges(), (Ranges {{ 1, 1 }}));
+
+        source.update(0, {{ 0, { "a3", "b3", "c3", "d3", "e3" }}});
+        QCOMPARE(changedRanges(), (Ranges {{ 0, 0 }, { 2, 4 }}));
+
+        // only some of the changed roles are overridden
+        source.update(1, {{ 0, { "b4" }}, { 1, { "7" }}});
+        QCOMPARE(model.index(1, 0).data(0), "x");
+        QCOMPARE(model.index(1, 0).data(1), "7");
+        QCOMPARE(changedRanges(), (Ranges {{ 1, 1 }}));
+
+        // all changed roles are overridden
+        QVERIFY(model.setData(model.index(1, 0), "8", 1));
+        changedRanges();
+        source.update(1, {{ 0, { "b5" }}, { 1, { "9" }}});
+        QCOMPARE(changedRanges(), Ranges {});
+
+        // no roles specified, everything might have changed
+        emit source.dataChanged(source.index(0, 0), source.index(4, 0));
+        QCOMPARE(changedRanges(), (Ranges {{ 0, 4 }}));
+    }
+
+    void layoutChangeOfNotifiedParentsTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3 }}, { "name", { "a", "b", "c" }}
+        });
+
+        // unlike sort(), re-sorting triggered by dataChanged is notified by
+        // QSortFilterProxyModel with the root index as the changed parent
+        QSortFilterProxyModel sorted;
+        sorted.setSourceModel(&source);
+        sorted.setSortRole(1);
+        sorted.sort(0);
+
+        WritableProxyModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setSourceModel(&sorted);
+
+        QSignalSpy aboutToBeChangedSpy(&model, &QAbstractItemModel::layoutAboutToBeChanged);
+        QSignalSpy changedSpy(&model, &QAbstractItemModel::layoutChanged);
+        const QPersistentModelIndex index = model.index(0, 0);
+
+        source.update(0, 1, "z");
+
+        QCOMPARE(aboutToBeChangedSpy.count(), 1);
+        QCOMPARE(changedSpy.count(), 1);
+        QCOMPARE(index.row(), 2);
+        QCOMPARE(index.data(0), 1);
+    }
+
+    void modifiedRowsRemovedWithinLayoutChangeTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3, 4 }}, { "name", { "a", "b", "c", "d" }}
+        });
+
+        WritableProxyModel model;
+        model.setSourceModel(&source);
+
+        const auto ids = [&model] {
+            QVariantList ids;
+            for (int i = 0; i < model.rowCount(); i++)
+                ids << model.index(i, 0).data(0);
+            return ids;
+        };
+
+        QVERIFY(model.remove(0));
+        QVERIFY(model.insert(1, {{ "id", 5 }, { "name", "e" }}));
+        QVERIFY(model.setData(model.index(2, 0), "edited", 1));
+        QCOMPARE(ids(), QVariantList({ 2, 5, 3, 4 }));
+
+        // both the removed and the edited row disappear
+        source.removeEverySecond();
+
+        QCOMPARE(ids(), QVariantList({ 2, 5, 4 }));
+        QCOMPARE(model.getRemovedItems().size(), 0);
+        QCOMPARE(model.getEditedItems().size(), 0);
+        QCOMPARE(model.getInsertedItems().size(), 1);
+        QCOMPARE(model.dirty(), true);
+
+        // no modified rows left
+        QVERIFY(model.remove(1));
+        QVERIFY(model.remove(0));
+        QCOMPARE(model.dirty(), true);
+
+        source.removeEverySecond();
+        QCOMPARE(ids(), QVariantList { 4 });
+        QCOMPARE(model.dirty(), false);
+    }
+
+    void insertedRowsKeptWhenRowsRemovedWithinLayoutChangeTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3, 4 }}, { "name", { "a", "b", "c", "d" }}
+        });
+
+        WritableProxyModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setSourceModel(&source);
+
+        QVERIFY(model.insert(0, {{ "id", 5 }, { "name", "e" }}));
+        QVERIFY(model.insert(4, {{ "id", 6 }, { "name", "f" }}));
+        QVERIFY(model.append({{ "id", 7 }, { "name", "g" }}));
+
+        const auto ids = [&model] {
+            QVariantList ids;
+            for (int i = 0; i < model.rowCount(); i++)
+                ids << model.index(i, 0).data(0);
+            return ids;
+        };
+
+        QCOMPARE(ids(), QVariantList({ 5, 1, 2, 3, 6, 4, 7 }));
+
+        const QPersistentModelIndex index4 = model.index(5, 0);
+        const QPersistentModelIndex index5 = model.index(0, 0);
+        const QPersistentModelIndex index6 = model.index(4, 0);
+        const QPersistentModelIndex index7 = model.index(6, 0);
+
+        source.removeEverySecond();
+        QCOMPARE(ids(), QVariantList({ 5, 2, 4, 6, 7 }));
+        QCOMPARE(index4.row(), 2);
+        QCOMPARE(index5.row(), 0);
+        QCOMPARE(index6.row(), 3);
+        QCOMPARE(index7.row(), 4);
     }
 };
 
