@@ -1,6 +1,7 @@
 #include "qtmodelstoolkit/movablemodel.h"
 
 #include <algorithm>
+#include <numeric>
 
 #include <QDebug>
 
@@ -108,44 +109,7 @@ void MovableModel::desyncOrderInternal()
 
     if (m_sourceModel != nullptr)
     {
-        disconnect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeInserted, this,
-                   &MovableModel::beginInsertRows);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
-                   &MovableModel::endInsertRows);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
-                   &MovableModel::beginRemoveRows);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this,
-                   &MovableModel::endRemoveRows);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeMoved, this,
-                   &MovableModel::beginMoveRows);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::rowsMoved, this,
-                   &MovableModel::endMoveRows);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
-                   &MovableModel::syncedSourceDataChanged);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::layoutAboutToBeChanged, this,
-                   &MovableModel::sourceLayoutAboutToBeChanged);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
-                   &MovableModel::sourceLayoutChanged);
-
-        connect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
-                &MovableModel::desyncedSourceDataChanged);
-
-        connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
-                &MovableModel::sourceRowsInserted);
-
-        connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
-                &MovableModel::sourceRowsAboutToBeRemoved);
-
-        connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
-                &MovableModel::desyncedSourceLayoutChanged);
+        connectSignals(false);
 
         auto count = m_sourceModel->rowCount();
         m_indexes.reserve(count);
@@ -178,10 +142,7 @@ void MovableModel::syncOrder()
 void MovableModel::syncOrderInternal()
 {
     if (m_sourceModel) {
-        auto sourceModel = m_sourceModel;
-
-        disconnect(m_sourceModel, nullptr, this, nullptr);
-        connectSignalsForSyncedState();
+        connectSignals(true);
 
         for (std::size_t i = 0; i < m_indexes.size(); ++i) {
             const QModelIndex idx = m_indexes[i];
@@ -520,13 +481,11 @@ bool MovableModel::isReorderingAllowed(const char* method) const
     return false;
 }
 
-void MovableModel::connectSignalsForSyncedState()
+void MovableModel::connectSignals(bool synced)
 {
-    if (m_sourceModel == nullptr)
-        return;
+    disconnect(m_sourceModel, nullptr, this, nullptr);
 
-    // Connected first, to be up to date when the proxy notifies about changes.
-    // Used also in the desynced state.
+    // Connected first, to be up to date when the proxy notifies about changes
     const auto begin = [this] { m_rowsChanging = true; };
     const auto end = [this] { m_rowsChanging = false; };
 
@@ -539,32 +498,46 @@ void MovableModel::connectSignalsForSyncedState()
     connect(m_sourceModel, &QAbstractItemModel::layoutAboutToBeChanged, this, begin);
     connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this, end);
 
-    connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeInserted, this,
-            &MovableModel::beginInsertRows);
+    if (synced) {
+        connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeInserted, this,
+                &MovableModel::beginInsertRows);
 
-    connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
-            &MovableModel::endInsertRows);
+        connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
+                &MovableModel::endInsertRows);
 
-    connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
-            &MovableModel::beginRemoveRows);
+        connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
+                &MovableModel::beginRemoveRows);
 
-    connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this,
-            &MovableModel::endRemoveRows);
+        connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this,
+                &MovableModel::endRemoveRows);
 
-    connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeMoved, this,
-            &MovableModel::beginMoveRows);
+        connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeMoved, this,
+                &MovableModel::beginMoveRows);
 
-    connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this,
-            &MovableModel::endMoveRows);
+        connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this,
+                &MovableModel::endMoveRows);
 
-    connect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
-            &MovableModel::syncedSourceDataChanged);
+        connect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
+                &MovableModel::syncedSourceDataChanged);
 
-    connect(m_sourceModel, &QAbstractItemModel::layoutAboutToBeChanged, this,
-            &MovableModel::sourceLayoutAboutToBeChanged);
+        connect(m_sourceModel, &QAbstractItemModel::layoutAboutToBeChanged, this,
+                &MovableModel::sourceLayoutAboutToBeChanged);
 
-    connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
-            &MovableModel::sourceLayoutChanged);
+        connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
+                &MovableModel::sourceLayoutChanged);
+    } else {
+        connect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
+                &MovableModel::desyncedSourceDataChanged);
+
+        connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
+                &MovableModel::sourceRowsInserted);
+
+        connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
+                &MovableModel::sourceRowsAboutToBeRemoved);
+
+        connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
+                &MovableModel::desyncedSourceLayoutChanged);
+    }
 
     connect(m_sourceModel, &QAbstractItemModel::modelAboutToBeReset, this,
             &MovableModel::beginResetModel);
@@ -585,18 +558,6 @@ void MovableModel::connectSignalsForSyncedState()
 
         emit sourceModelChanged();
     }, Qt::QueuedConnection);
-
-    disconnect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
-            &MovableModel::desyncedSourceDataChanged);
-
-    disconnect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
-            &MovableModel::sourceRowsInserted);
-
-    disconnect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
-            &MovableModel::sourceRowsAboutToBeRemoved);
-
-    disconnect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
-            &MovableModel::desyncedSourceLayoutChanged);
 }
 
 } // namespace qtmt

@@ -59,7 +59,7 @@ private:
 
     // other
     bool isReorderingAllowed(const char* method) const;
-    void connectSignalsForSyncedState();
+    void connectSignals(bool synced);
     void syncOrderInternal();
     void desyncOrderInternal();
 
@@ -67,7 +67,7 @@ private:
     bool m_synced = true;
     std::vector<QPersistentModelIndex> m_indexes;
 
-    // rows are being inserted, removed or moved in the desynced state
+    // rows are being inserted, removed or moved, by the source or by move()
     bool m_rowsChanging = false;
 
     // helpers for handling layoutChanged from source when synced
