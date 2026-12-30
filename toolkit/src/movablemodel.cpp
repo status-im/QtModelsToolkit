@@ -1,6 +1,7 @@
 #include "qtmodelstoolkit/movablemodel.h"
 
 #include <algorithm>
+#include <numeric>
 
 #include <QDebug>
 
@@ -29,12 +30,21 @@ void MovableModel::setSourceModel(QAbstractItemModel* sourceModel)
         disconnect(m_sourceModel, nullptr, this, nullptr);
 
     m_sourceModel = sourceModel;
+    m_rowsChanging = false;
     syncOrderInternal();
     emit sourceModelChanged();
 
     endResetModel();
 }
 
+/*!
+    \qmlproperty QAbstractItemModel* MovableModel::sourceModel
+
+    The model whose rows are exposed. When the model is destroyed, the property
+    is set to null and the proxy is reset asynchronously, after returning to the
+    event loop. Until then the proxy has no rows if the order was synced, otherwise
+    the rows are exposed as empty ones.
+*/
 QAbstractItemModel* MovableModel::sourceModel() const
 {
     return m_sourceModel;
@@ -77,54 +87,29 @@ QHash<int, QByteArray> MovableModel::roleNames() const
     \qmlmethod void MovableModel::desyncOrder()
 
     Explicitly desynchronize order. It means that reorders within source model
-    won't be reflected in the proxy.
+    won't be reflected in the proxy. Has no effect when the order is already
+    desynchronized.
 */
 void MovableModel::desyncOrder()
 {
-    if (m_synced)
-    {
-        m_indexes.clear();
-        m_synced = false;
-        emit syncedChanged();
-    }
+    if (!m_synced)
+        return;
+
+    desyncOrderInternal();
+    emit syncedChanged();
+}
+
+/*
+    Switches to the desynced state without emitting syncedChanged. It must be
+    emitted by the caller when content of the model is ready.
+*/
+void MovableModel::desyncOrderInternal()
+{
+    m_indexes.clear();
 
     if (m_sourceModel != nullptr)
     {
-        disconnect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeInserted, this,
-                   &MovableModel::beginInsertRows);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
-                   &MovableModel::endInsertRows);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
-                   &MovableModel::beginRemoveRows);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this,
-                   &MovableModel::endRemoveRows);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeMoved, this,
-                   &MovableModel::beginMoveRows);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::rowsMoved, this,
-                   &MovableModel::endMoveRows);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
-                   &MovableModel::syncedSourceDataChanged);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::layoutAboutToBeChanged, this,
-                   &MovableModel::sourceLayoutAboutToBeChanged);
-
-        disconnect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
-                   &MovableModel::sourceLayoutChanged);
-
-        connect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
-                &MovableModel::desyncedSourceDataChanged);
-
-        connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
-                &MovableModel::sourceRowsInserted);
-
-        connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
-                &MovableModel::sourceRowsAboutToBeRemoved);
+        connectSignals(false);
 
         auto count = m_sourceModel->rowCount();
         m_indexes.reserve(count);
@@ -132,16 +117,21 @@ void MovableModel::desyncOrder()
         for (auto i = 0; i < count; i++)
             m_indexes.emplace_back(m_sourceModel->index(i, 0));
     }
+
+    m_synced = false;
 }
 
 /*!
     \qmlmethod void MovableModel::syncOrder()
 
     Restores the order of the source in a proxy and marks the proxy as synced.
+
+    Like \l move, it cannot be called while rows are being changed, e.g. in a
+    handler of \c rowsRemoved. Such call is ignored with a warning.
 */
 void MovableModel::syncOrder()
 {
-    if (m_synced || m_sourceModel == nullptr)
+    if (m_synced || m_sourceModel == nullptr || !isReorderingAllowed("syncOrder"))
         return;
 
     emit layoutAboutToBeChanged();
@@ -152,10 +142,7 @@ void MovableModel::syncOrder()
 void MovableModel::syncOrderInternal()
 {
     if (m_sourceModel) {
-        auto sourceModel = m_sourceModel;
-
-        disconnect(m_sourceModel, nullptr, this, nullptr);
-        connectSignalsForSyncedState();
+        connectSignals(true);
 
         for (std::size_t i = 0; i < m_indexes.size(); ++i) {
             const QModelIndex idx = m_indexes[i];
@@ -168,6 +155,7 @@ void MovableModel::syncOrderInternal()
     }
 
     m_indexes.clear();
+    m_rowsChanging = false;
 
     if (!m_synced) {
         m_synced = true;
@@ -189,16 +177,19 @@ void MovableModel::move(int from, int to, int count)
         return;
     }
 
-    if (from == to)
+    if (from == to || !isReorderingAllowed("move"))
         return;
 
     const int sourceFirst = from;
     const int sourceLast = from + count - 1;
     const int destinationRow = to < from ? to : to + count;
 
-    if (m_synced)
-        desyncOrder();
+    const bool wasSynced = m_synced;
 
+    if (wasSynced)
+        desyncOrderInternal();
+
+    m_rowsChanging = true;
     beginMoveRows({}, sourceFirst, sourceLast, {}, destinationRow);
 
     std::vector<QPersistentModelIndex> movedIndexes;
@@ -213,7 +204,13 @@ void MovableModel::move(int from, int to, int count)
                      std::move_iterator(movedIndexes.begin()),
                      std::move_iterator(movedIndexes.end()));
 
+    m_rowsChanging = false;
     endMoveRows();
+
+    // Emitted when the move is finished because handlers may sync the order. It
+    // may be also already synced by a handler of rowsMoved.
+    if (wasSynced && !m_synced)
+        emit syncedChanged();
 }
 
 /*!
@@ -242,7 +239,8 @@ QVector<int> MovableModel::order() const
     synced with the rows order of the source model. When true, rows moves of the
     source model are directly reflected in the proxy model.
 
-    Synced property becomes false when \l move or \l desyncOrder are called.
+    Synced property becomes false when \l move or \l desyncOrder are called. In
+    case of \l move the change is notified after moving rows.
 */
 bool MovableModel::synced() const
 {
@@ -253,8 +251,10 @@ void MovableModel::resetInternalData()
 {
     QAbstractListModel::resetInternalData();
 
+    // The reset already notifies about the change, emitting layout change
+    // signals in the middle of it would be invalid.
     if (!m_synced)
-        syncOrder();
+        syncOrderInternal();
 }
 
 void MovableModel::syncedSourceDataChanged(const QModelIndex& topLeft,
@@ -305,10 +305,26 @@ void MovableModel::desyncedSourceDataChanged(const QModelIndex& topLeft,
                                      const QModelIndex& bottomRight,
                                      const QVector<int>& roles)
 {
-    Q_UNUSED(topLeft)
-    Q_UNUSED(bottomRight)
+    int first = -1;
+    int last = -1;
 
-    emit dataChanged(index(0), index(rowCount() - 1), roles);
+    for (std::size_t i = 0; i < m_indexes.size(); i++) {
+        const auto sourceRow = m_indexes[i].row();
+
+        if (sourceRow < topLeft.row() || sourceRow > bottomRight.row())
+            continue;
+
+        if (first == -1)
+            first = i;
+
+        last = i;
+    }
+
+    if (first == -1)
+        return;
+
+    // Single range covering all changed rows, which may be scattered
+    emit dataChanged(index(first), index(last), roles);
 }
 
 void MovableModel::sourceRowsInserted(const QModelIndex& parent, int first,
@@ -316,6 +332,7 @@ void MovableModel::sourceRowsInserted(const QModelIndex& parent, int first,
 {
     Q_ASSERT(!parent.isValid());
 
+    m_rowsChanging = true;
     beginInsertRows({}, first, last);
 
     int oldCount = m_indexes.size();
@@ -329,6 +346,7 @@ void MovableModel::sourceRowsInserted(const QModelIndex& parent, int first,
     std::rotate(m_indexes.begin() + first, m_indexes.begin() + oldCount,
                 m_indexes.end());
 
+    m_rowsChanging = false;
     endInsertRows();
 }
 
@@ -348,29 +366,88 @@ void MovableModel::sourceRowsAboutToBeRemoved(const QModelIndex& parent,
             indicesToRemove.push_back(i);
     }
 
-    if (indicesToRemove.empty())
+    removeScatteredRows(indicesToRemove);
+}
+
+/*
+    Order of the source is not relevant in the desynced state, but some models
+    also add or remove rows within the layout change. Removed rows are removed,
+    the new ones are appended.
+*/
+void MovableModel::desyncedSourceLayoutChanged()
+{
+    const auto count = m_sourceModel->rowCount();
+
+    std::vector<int> removedRows;
+    std::vector<bool> isPresent(count, false); // by row of the source
+
+    for (std::size_t i = 0; i < m_indexes.size(); i++) {
+        const auto sourceRow = m_indexes[i].row();
+
+        if (sourceRow >= 0 && sourceRow < count)
+            isPresent[sourceRow] = true;
+        else
+            removedRows.push_back(i);
+    }
+
+    m_rowsChanging = true;
+    removeScatteredRows(removedRows);
+
+    // source replaced by a handler of rowsRemoved
+    if (m_synced)
+        return;
+
+    std::vector<QPersistentModelIndex> newIndexes;
+
+    for (auto i = 0; i < count; i++) {
+        if (!isPresent[i])
+            newIndexes.emplace_back(m_sourceModel->index(i, 0));
+    }
+
+    if (newIndexes.empty()) {
+        m_rowsChanging = false;
+        return;
+    }
+
+    const int oldCount = m_indexes.size();
+    const int newCount = newIndexes.size();
+
+    beginInsertRows({}, oldCount, oldCount + newCount - 1);
+
+    m_indexes.insert(m_indexes.end(), std::move_iterator(newIndexes.begin()),
+                     std::move_iterator(newIndexes.end()));
+
+    m_rowsChanging = false;
+    endInsertRows();
+}
+
+/*
+    Removes given rows, provided in ascending order, notifying about every
+    continuous range separately.
+*/
+void MovableModel::removeScatteredRows(const std::vector<int>& rows)
+{
+    if (rows.empty())
         return;
 
     std::vector<std::pair<int, int>> sequences;
-    auto sequenceBegin = indicesToRemove.front();
+    auto sequenceBegin = rows.front();
     auto sequenceEnd = sequenceBegin;
 
-    for (std::size_t i = 1; i < indicesToRemove.size(); i++) {
-        auto idxToRemove = indicesToRemove[i];
+    for (std::size_t i = 1; i < rows.size(); i++) {
+        auto idxToRemove = rows[i];
 
-        auto idxDiff = idxToRemove - sequenceEnd;
-        if (idxDiff == 1)
+        if (idxToRemove - sequenceEnd == 1) {
             sequenceEnd = idxToRemove;
-
-        if (idxDiff != 1 || i == indicesToRemove.size() - 1) {
-            sequences.emplace_back(sequenceBegin, sequenceEnd);
-            sequenceBegin = idxToRemove;
-            sequenceEnd = idxToRemove;
+            continue;
         }
+
+        sequences.emplace_back(sequenceBegin, sequenceEnd);
+        sequenceBegin = idxToRemove;
+        sequenceEnd = idxToRemove;
     }
 
-    if (sequences.empty())
-        sequences.emplace_back(sequenceBegin, sequenceEnd);
+    sequences.emplace_back(sequenceBegin, sequenceEnd);
 
     auto end = sequences.crend();
 
@@ -381,40 +458,86 @@ void MovableModel::sourceRowsAboutToBeRemoved(const QModelIndex& parent,
                         m_indexes.begin() + it->second + 1);
 
         endRemoveRows();
+
+        // source replaced by a handler of rowsRemoved
+        if (m_synced)
+            return;
     }
 }
 
-void MovableModel::connectSignalsForSyncedState()
+/*
+    Handlers of signals emitted while rows are being changed must not reorder
+    them, as positions of the rows are already determined and the source may be
+    still in the middle of the change.
+*/
+bool MovableModel::isReorderingAllowed(const char* method) const
 {
-    if (m_sourceModel == nullptr)
-        return;
+    if (!m_rowsChanging)
+        return true;
 
-    connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeInserted, this,
-            &MovableModel::beginInsertRows);
+    qWarning().nospace() << "MovableModel: " << method << "() cannot be called "
+                            "while rows are being changed, the call is ignored. "
+                            "Use Qt.callLater() to call it later.";
+    return false;
+}
 
-    connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
-            &MovableModel::endInsertRows);
+void MovableModel::connectSignals(bool synced)
+{
+    disconnect(m_sourceModel, nullptr, this, nullptr);
 
-    connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
-            &MovableModel::beginRemoveRows);
+    // Connected first, to be up to date when the proxy notifies about changes
+    const auto begin = [this] { m_rowsChanging = true; };
+    const auto end = [this] { m_rowsChanging = false; };
 
-    connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this,
-            &MovableModel::endRemoveRows);
+    connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeInserted, this, begin);
+    connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this, end);
+    connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this, begin);
+    connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this, end);
+    connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeMoved, this, begin);
+    connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this, end);
+    connect(m_sourceModel, &QAbstractItemModel::layoutAboutToBeChanged, this, begin);
+    connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this, end);
 
-    connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeMoved, this,
-            &MovableModel::beginMoveRows);
+    if (synced) {
+        connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeInserted, this,
+                &MovableModel::beginInsertRows);
 
-    connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this,
-            &MovableModel::endMoveRows);
+        connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
+                &MovableModel::endInsertRows);
 
-    connect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
-            &MovableModel::syncedSourceDataChanged);
+        connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
+                &MovableModel::beginRemoveRows);
 
-    connect(m_sourceModel, &QAbstractItemModel::layoutAboutToBeChanged, this,
-            &MovableModel::sourceLayoutAboutToBeChanged);
+        connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this,
+                &MovableModel::endRemoveRows);
 
-    connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
-            &MovableModel::sourceLayoutChanged);
+        connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeMoved, this,
+                &MovableModel::beginMoveRows);
+
+        connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this,
+                &MovableModel::endMoveRows);
+
+        connect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
+                &MovableModel::syncedSourceDataChanged);
+
+        connect(m_sourceModel, &QAbstractItemModel::layoutAboutToBeChanged, this,
+                &MovableModel::sourceLayoutAboutToBeChanged);
+
+        connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
+                &MovableModel::sourceLayoutChanged);
+    } else {
+        connect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
+                &MovableModel::desyncedSourceDataChanged);
+
+        connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
+                &MovableModel::sourceRowsInserted);
+
+        connect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
+                &MovableModel::sourceRowsAboutToBeRemoved);
+
+        connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this,
+                &MovableModel::desyncedSourceLayoutChanged);
+    }
 
     connect(m_sourceModel, &QAbstractItemModel::modelAboutToBeReset, this,
             &MovableModel::beginResetModel);
@@ -422,14 +545,19 @@ void MovableModel::connectSignalsForSyncedState()
     connect(m_sourceModel, &QAbstractItemModel::modelReset, this,
             &MovableModel::endResetModel);
 
-    disconnect(m_sourceModel, &QAbstractItemModel::dataChanged, this,
-            &MovableModel::desyncedSourceDataChanged);
+    // Other objects using that model (e.g. proxies) may not know yet that it's
+    // destroyed, notifying immediately may lead to accessing it via them.
+    connect(m_sourceModel, &QObject::destroyed, this, [this] {
+        // replaced in the meantime
+        if (m_sourceModel)
+            return;
 
-    disconnect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
-            &MovableModel::sourceRowsInserted);
+        beginResetModel();
+        syncOrderInternal();
+        endResetModel();
 
-    disconnect(m_sourceModel, &QAbstractItemModel::rowsAboutToBeRemoved, this,
-            &MovableModel::sourceRowsAboutToBeRemoved);
+        emit sourceModelChanged();
+    }, Qt::QueuedConnection);
 }
 
 } // namespace qtmt

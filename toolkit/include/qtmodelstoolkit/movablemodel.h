@@ -54,14 +54,21 @@ private:
                                    const QVector<int>& roles);
     void sourceRowsInserted(const QModelIndex &parent, int first, int last);
     void sourceRowsAboutToBeRemoved(const QModelIndex &parent, int first, int last);
+    void desyncedSourceLayoutChanged();
+    void removeScatteredRows(const std::vector<int>& rows);
 
     // other
-    void connectSignalsForSyncedState();
+    bool isReorderingAllowed(const char* method) const;
+    void connectSignals(bool synced);
     void syncOrderInternal();
+    void desyncOrderInternal();
 
     QPointer<QAbstractItemModel> m_sourceModel;
     bool m_synced = true;
     std::vector<QPersistentModelIndex> m_indexes;
+
+    // rows are being inserted, removed or moved, by the source or by move()
+    bool m_rowsChanging = false;
 
     // helpers for handling layoutChanged from source when synced
     QList<QPersistentModelIndex> m_layoutChangePersistentIndexes;
