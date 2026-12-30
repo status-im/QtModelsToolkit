@@ -61,7 +61,9 @@ private:
     void init();
     void initRoles();
     void initSubmodelRole();
+    bool isRegroupingNeeded(int first, int last) const;
 
+    void emitFirstRowChanged(int submodel);
     void connectSignals(QAbstractItemModel* model);
 
     std::vector<Entry> m_entries;
@@ -69,6 +71,7 @@ private:
 
     RangeModel* m_pendingMergeSubmodel = nullptr;
     RangeModel* m_pendingRemovalSubmodel = nullptr;
+    bool m_firstRowRemoved = false;
 
     QHash<int, QByteArray> m_roleNames;
     QString m_groupingRoleName;

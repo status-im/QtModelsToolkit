@@ -3,6 +3,7 @@
 #include <iterator>
 
 #include <QDebug>
+#include <QPointer>
 
 /*!
     \qmltype GroupingModel
@@ -15,6 +16,14 @@
     \l groupingRoleName into submodel and exposed under role name
     \l submodelRoleName. Only the first row from the group remains in the
     top-level model (with additional role holding the grouped submodel).
+
+    The proxy is reset when rows of the source model are moved, or when values of
+    the grouping role are changed in a way that rows have to be grouped
+    differently.
+
+    When the source model is destroyed, the proxy is reset asynchronously,
+    after returning to the event loop. Until then the rows are exposed as
+    empty ones.
 */
 
 namespace {
@@ -45,7 +54,7 @@ public:
 
     QVariant data(const QModelIndex& index, int role) const override
     {
-        if (!index.isValid())
+        if (!index.isValid() || m_sourceModel == nullptr)
             return {};
 
         auto sourceIndex = m_entries[index.row() + m_from].sourceIndex;
@@ -56,6 +65,9 @@ public:
 
     QHash<int, QByteArray> roleNames() const override
     {
+        if (m_sourceModel == nullptr)
+            return {};
+
         return m_sourceModel->roleNames();
     }
 
@@ -81,7 +93,7 @@ public:
     }
 
 private:
-    QAbstractItemModel* m_sourceModel = nullptr;
+    QPointer<QAbstractItemModel> m_sourceModel;
     const std::vector<GroupingModel::Entry>& m_entries;
     int m_from = 0;
     int m_to = 0;
@@ -117,13 +129,14 @@ QModelIndex GroupingModel::mapToSource(const QModelIndex& proxyIndex) const
     if (!sourceModel())
         return {};
 
-    if (!proxyIndex.isValid())
+    if (!proxyIndex.isValid() || proxyIndex.model() != this)
         return {};
 
-    if (proxyIndex.model() != sourceModel())
-        return {};
+    // the first row of the group
+    auto destRow = m_submodels.at(proxyIndex.row())->from();
+    auto sourceRow = m_entries.at(destRow).sourceIndex;
 
-    return index(m_submodels[proxyIndex.row()]->from());
+    return sourceModel()->index(sourceRow, proxyIndex.column());
 }
 
 QModelIndex GroupingModel::mapFromSource(const QModelIndex& sourceIndex) const
@@ -143,12 +156,16 @@ void GroupingModel::setGroupingRoleName(const QString& groupingRoleName)
     if (m_groupingRoleName == groupingRoleName)
         return;
 
+    // nothing to regroup when roles of the source are not known yet
+    const bool resetNeeded = m_rolesInitialized;
+
+    if (resetNeeded)
+        beginResetModel();
+
     m_groupingRoleName = groupingRoleName;
 
-    initSubmodelRole();
-
-    if (m_groupingRole)
-        init();
+    if (resetNeeded)
+        endResetModel();
 
     emit groupingRoleNameChanged();
 }
@@ -156,8 +173,9 @@ void GroupingModel::setGroupingRoleName(const QString& groupingRoleName)
 /*!
     \qmlproperty string GroupingModel::groupingRoleName
 
-    This property holds the role name that the sorter is proxy is using group
-    rows of the source model.
+    This property holds the role name that the proxy is using to group rows of
+    the source model. When the source model doesn't provide that role, the proxy
+    has no rows.
 */
 const QString &GroupingModel::groupingRoleName() const
 {
@@ -200,12 +218,11 @@ QVariant GroupingModel::data(const QModelIndex& index, int role) const
     if (role == m_submodelRole)
         return QVariant::fromValue(m_submodels[index.row()].get());
 
-    auto row = index.row();
+    // source model destroyed, reset pending
+    if (sourceModel() == nullptr)
+        return {};
 
-    auto destRow = m_submodels[row]->from();
-    auto srcRow = m_entries.at(destRow).sourceIndex;
-
-    return sourceModel()->data(sourceModel()->index(srcRow, index.column()), role);
+    return sourceModel()->data(mapToSource(index), role);
 }
 
 QHash<int, QByteArray> GroupingModel::roleNames() const
@@ -324,6 +341,43 @@ void GroupingModel::initSubmodelRole()
         m_groupingRole = groupingRole.first();
     else
         m_groupingRole.reset();
+
+    if (!m_groupingRole && !m_groupingRoleName.isEmpty())
+        qWarning().nospace() << "GroupingModel: grouping role "
+                             << m_groupingRoleName
+                             << " not found in the source model";
+}
+
+// Checks if after changing grouping values of the given source rows, the current
+// division of those rows and their neighbours into groups is no longer valid.
+bool GroupingModel::isRegroupingNeeded(int first, int last) const
+{
+    const int count = m_entries.size();
+
+    for (int i = std::max(first, 1); i <= std::min(last + 1, count - 1); i++) {
+        const bool sameGroup = m_entries[i - 1].submodel == m_entries[i].submodel;
+        const bool sameValue = ::data(sourceModel(), i - 1, *m_groupingRole)
+                == ::data(sourceModel(), i, *m_groupingRole);
+
+        if (sameGroup != sameValue)
+            return true;
+    }
+
+    return false;
+}
+
+/*
+    Data of the group come from its first row. Notifies that it's a different row
+    now, the grouping role and the submodel remain the same.
+*/
+void GroupingModel::emitFirstRowChanged(int submodel)
+{
+    auto roles = m_roleNames.keys();
+    roles.removeOne(m_submodelRole);
+    roles.removeOne(*m_groupingRole);
+
+    const auto idx = index(submodel, 0);
+    emit dataChanged(idx, idx, roles);
 }
 
 void GroupingModel::connectSignals(QAbstractItemModel* model)
@@ -338,6 +392,9 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
             initRoles();
             initSubmodelRole(); // check order
         }
+
+        if (!m_groupingRole)
+            return;
 
         auto insertCount = last - first + 1;
         Q_ASSERT(insertCount > 0);
@@ -513,12 +570,7 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
         if (nextModel) {
             nextModel->endInsertRows();
 
-            auto dataChangedIdx = index(m_entries[last].submodel, 0);
-            auto roles = m_roleNames.keys();
-            roles.removeOne(m_submodelRole);
-            roles.removeOne(*m_groupingRole);
-
-            emit dataChanged(dataChangedIdx, dataChangedIdx, roles.toVector());
+            emitFirstRowChanged(m_entries[last].submodel);
         }
     });
 
@@ -526,6 +578,9 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
             [this, model](const QModelIndex &/*parent*/, int first, int last) {
         Q_ASSERT(first >= 0);
         Q_ASSERT(last >= 0);
+
+        if (!m_groupingRole)
+            return;
 
         int firstSubmodelToBeRemoved = -1;
         int lastSubmodelToBeRemoved = -1;
@@ -566,6 +621,8 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
                         s->beginRemoveRows({}, removeFrom, removeTo);
                         s->from() = s->from() + countToRemove;
                         s->endRemoveRows();
+
+                        m_firstRowRemoved = true;
                     }
                 } else {
                     s->beginRemoveRows({}, removeFrom, removeTo);
@@ -620,6 +677,9 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
 
     connect(model, &QAbstractItemModel::rowsRemoved, this,
             [this](const QModelIndex &/*parent*/, int first, int last) {
+        if (!m_groupingRole)
+            return;
+
         int newSize = m_entries.size() - (last - first + 1);
         m_entries.clear();
         m_entries.reserve(newSize);
@@ -647,6 +707,11 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
             m_pendingRemovalSubmodel = nullptr;
         }
 
+        if (m_firstRowRemoved) {
+            m_firstRowRemoved = false;
+            emitFirstRowChanged(m_entries[first].submodel);
+        }
+
         Q_ASSERT(m_entries.size() == static_cast<std::size_t>(newSize));
     });
 
@@ -654,11 +719,18 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
             const QModelIndex& topLeft, const QModelIndex& bottomRight,
             const auto& roles) {
 
-        if (!topLeft.isValid() || !bottomRight.isValid())
+        if (!topLeft.isValid() || !bottomRight.isValid() || !m_groupingRole)
             return;
 
         auto sourceFirst = topLeft.row();
         auto sourceLast = bottomRight.row();
+
+        if ((roles.isEmpty() || roles.contains(*m_groupingRole))
+                && isRegroupingNeeded(sourceFirst, sourceLast)) {
+            beginResetModel();
+            endResetModel();
+            return;
+        }
 
         auto destFirst = m_entries.at(sourceFirst).submodel;
         auto destLast = m_entries.at(sourceLast).submodel;
@@ -695,6 +767,14 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
                                rolesAligned);
     });
 
+    connect(model, &QAbstractItemModel::rowsAboutToBeMoved, this, [this] {
+        this->beginResetModel();
+    });
+
+    connect(model, &QAbstractItemModel::rowsMoved, this, [this] {
+        this->endResetModel();
+    });
+
     connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this] {
         this->beginResetModel();
     });
@@ -710,6 +790,17 @@ void GroupingModel::connectSignals(QAbstractItemModel* model)
     connect(model, &QAbstractItemModel::layoutChanged, this, [this] {
         this->endResetModel();
     });
+
+    // Other objects using that model (e.g. proxies) may not know yet that it's
+    // destroyed, notifying immediately may lead to accessing it via them.
+    connect(model, &QObject::destroyed, this, [this] {
+        // replaced in the meantime
+        if (sourceModel() != nullptr)
+            return;
+
+        beginResetModel();
+        endResetModel();
+    }, Qt::QueuedConnection);
 }
 
 } // namespace qtmt
