@@ -37,6 +37,10 @@ namespace qtmt {
     (because on first insertion some roles may be not yet available via
     roleNames() on other models).
 
+    A source model is expected to provide either no roles at all, as an empty
+    ListModel does, or the complete set of them. Roles added later to the already
+    existing ones, without a reset of the source model, are not supported.
+
     Additionally the model introduces an extra role with a name configurable via
     \l {ConcatModel::markerRoleName}. Value of this role may be set separately
     for each source model in \l {SourceModel} wrapper. This allows to easily
@@ -95,7 +99,26 @@ void SourceModel::setModel(QAbstractItemModel* model)
         return;
 
     emit modelAboutToBeChanged();
+
+    if (m_model)
+        disconnect(m_model, &QObject::destroyed, this, nullptr);
+
     m_model = model;
+
+    if (m_model) {
+        // Other objects using that model (e.g. proxies being other sources of
+        // the same ConcatModel) may not know yet that it's destroyed, notifying
+        // immediately may lead to accessing it via them.
+        connect(m_model, &QObject::destroyed, this, [this] {
+            // replaced in the meantime
+            if (m_model)
+                return;
+
+            emit modelAboutToBeChanged();
+            emit modelChanged();
+        }, Qt::QueuedConnection);
+    }
+
     emit modelChanged();
 }
 
@@ -103,6 +126,9 @@ void SourceModel::setModel(QAbstractItemModel* model)
     \qmlproperty any SourceModel::model
 
     The model that will be concatenated with other models within ConcatModel.
+    When the model is destroyed, the property is set to null and the
+    corresponding rows are removed from ConcatModel asynchronously, after
+    returning to the event loop. Until then they are exposed as empty ones.
 
     Replacing the model during a layout change of any source model, e.g. within
     a handler of its layoutAboutToBeChanged, is not supported.
@@ -386,11 +412,13 @@ void ConcatModel::componentComplete()
     if (m_initialized)
         return;
 
+    m_slotsContexts.resize(m_sources.size());
+
     for (auto i = 0; i < m_sources.size(); i++) {
         SourceModel* source = m_sources[i];
 
         connect(source, &SourceModel::modelAboutToBeChanged, this,
-                [this, i, source]()
+                [this, i]()
         {
             // Rows would be removed and inserted within the layout change, what
             // consumers are not prepared for.
@@ -398,10 +426,7 @@ void ConcatModel::componentComplete()
                 qWarning() << "ConcatModel: replacing a source model during a "
                               "layout change is not supported.";
 
-            auto model = source->model();
-
-            if (model != nullptr)
-                disconnectModelSlots(model);
+            disconnectModelSlots(i);
 
             // there will be no notification about the end
             if (m_initialized) {
@@ -451,6 +476,8 @@ void ConcatModel::componentComplete()
                 initRolesMapping(i, model);
 
                 endInsertRows();
+            } else {
+                initRolesMapping(i, model);
             }
 
             connectModelSlots(i, model);
@@ -507,7 +534,7 @@ void ConcatModel::initializeIfNotEmpty(bool asReset)
 
 std::pair<SourceModel*, int> ConcatModel::sourceForIndex(int index) const
 {
-    if (index < 0)
+    if (index < 0 || !m_initialized)
         return {};
 
     int rowCount = 0;
@@ -627,7 +654,12 @@ void ConcatModel::initAllModelsSlots()
 // subsequent one.
 void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
 {
-    connect(model, &QAbstractItemModel::rowsAboutToBeInserted, this,
+    // The same model may be used by multiple sources, separate context allows to
+    // disconnect only the given one.
+    m_slotsContexts[index] = std::make_unique<QObject>();
+    const auto context = m_slotsContexts[index].get();
+
+    connect(model, &QAbstractItemModel::rowsAboutToBeInserted, context,
             [this, index](const QModelIndex &/*parent*/, int first, int last)
     {
         if (!m_initialized)
@@ -638,7 +670,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         m_hiddenRows[index] = { first, last - first + 1 };
     });
 
-    connect(model, &QAbstractItemModel::rowsInserted, this,
+    connect(model, &QAbstractItemModel::rowsInserted, context,
             [this, model, index](const QModelIndex &/*parent*/, int first, int last)
     {
         if (!m_initialized) {
@@ -665,7 +697,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         this->endInsertRows();
     });
 
-    connect(model, &QAbstractItemModel::rowsAboutToBeRemoved, this,
+    connect(model, &QAbstractItemModel::rowsAboutToBeRemoved, context,
             [this, index](const QModelIndex &/*parent*/, int first, int last)
     {
         if (!m_initialized)
@@ -681,7 +713,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         this->endRemoveRows();
     });
 
-    connect(model, &QAbstractItemModel::rowsRemoved, this,
+    connect(model, &QAbstractItemModel::rowsRemoved, context,
             [this, index]
     {
         if (!m_initialized)
@@ -690,7 +722,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         m_hiddenRows[index] = {};
     });
 
-    connect(model, &QAbstractItemModel::rowsAboutToBeMoved, this,
+    connect(model, &QAbstractItemModel::rowsAboutToBeMoved, context,
             [this, model, index](
                 const QModelIndex&, int sourceStart, int sourceEnd,
                 const QModelIndex&, int destinationRow)
@@ -706,7 +738,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
             m_layoutChanges[index].inProgress = true;
     });
 
-    connect(model, &QAbstractItemModel::rowsMoved, this, [this, index]
+    connect(model, &QAbstractItemModel::rowsMoved, context, [this, index]
     {
         if (!m_initialized)
             return;
@@ -739,14 +771,14 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
             this->endMoveRows();
     });
 
-    connect(model, &QAbstractItemModel::layoutAboutToBeChanged, this,
+    connect(model, &QAbstractItemModel::layoutAboutToBeChanged, context,
             [this, index]
     {
         if (m_initialized)
             beginSourceLayoutChange(index);
     });
 
-    connect(model, &QAbstractItemModel::layoutChanged, this,
+    connect(model, &QAbstractItemModel::layoutChanged, context,
             [this, model, index]
     {
         if (!m_initialized) {
@@ -765,7 +797,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
             replaceSourceRows(index);
     });
 
-    connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this, index]
+    connect(model, &QAbstractItemModel::modelAboutToBeReset, context, [this, index]
     {
         if (!m_initialized)
             return;
@@ -786,7 +818,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         this->endRemoveRows();
     });
 
-    connect(model, &QAbstractItemModel::modelReset, this, [this, index]
+    connect(model, &QAbstractItemModel::modelReset, context, [this, index]
     {
         if (!m_initialized) {
             initializeIfNotEmpty(m_propagateResets);
@@ -805,7 +837,7 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
         }
     });
 
-    connect(model, &QAbstractItemModel::dataChanged, this,
+    connect(model, &QAbstractItemModel::dataChanged, context,
             [this, index](auto& topLeft, const auto& bottomRight, auto& roles)
     {
         if (!m_initialized)
@@ -833,12 +865,9 @@ void ConcatModel::connectModelSlots(int index, QAbstractItemModel *model)
     });
 }
 
-void ConcatModel::disconnectModelSlots(QAbstractItemModel* model)
+void ConcatModel::disconnectModelSlots(int index)
 {
-    Q_ASSERT(model != nullptr);
-    bool disconnected = disconnect(model, nullptr, this, nullptr);
-    Q_UNUSED(disconnected);
-    Q_ASSERT(disconnected);
+    m_slotsContexts[index].reset();
 }
 
 // Returns position of the given row after the move
@@ -936,6 +965,10 @@ void ConcatModel::endSourceLayoutChange(int sourceIndex)
 
         const auto model = m_sources[i]->model();
         m_rowCounts[i] = model ? model->rowCount() : 0;
+
+        // Roles may appear along with the first rows, as on insertion
+        if (model && !m_rolesMappingInitializationFlags[i])
+            initRolesMapping(i, model);
     }
 
     QModelIndexList from, to;

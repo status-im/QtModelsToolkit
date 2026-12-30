@@ -80,6 +80,14 @@ Online documentation can be found here: https://status-im.github.io/QtModelsTool
   in a dynamic way, reacting to changes in the model.
   
 
+## Assumptions
+
+- **Roles of a source model are either not available at all or complete.**
+  A model may have no roles at the beginning and get all of them later, e.g.
+  a `ListModel` on the first insertion. Adding roles to the already existing
+  ones, without resetting the model, is not supported. Note that `ListModel`
+  allows that, so all its elements should have the same set of roles.
+
 ## Getting Started
 
 ### Requirements

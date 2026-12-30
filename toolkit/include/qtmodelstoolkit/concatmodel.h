@@ -6,7 +6,9 @@
 #include <QPersistentModelIndex>
 #include <QPointer>
 
+#include <memory>
 #include <unordered_map>
+#include <vector>
 
 namespace qtmt {
 
@@ -99,7 +101,7 @@ private:
 
     void initAllModelsSlots();
     void connectModelSlots(int index, QAbstractItemModel* model);
-    void disconnectModelSlots(QAbstractItemModel* model);
+    void disconnectModelSlots(int index);
 
     bool isLayoutChangeInProgress() const;
     void beginSourceLayoutChange(int sourceIndex);
@@ -130,6 +132,9 @@ private:
     int m_markerRole = 0;
 
     bool m_initialized = false;
+
+    // Contexts of connections to source models, one per source
+    std::vector<std::unique_ptr<QObject>> m_slotsContexts;
 
     QHash<int, QByteArray> m_roleNames;
     std::unordered_map<QByteArray, int> m_nameRoles;
