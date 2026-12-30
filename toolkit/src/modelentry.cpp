@@ -100,8 +100,8 @@ int ModelEntry::row() const
     \qmlproperty bool ModelEntry::cacheOnRemoval
 
     Determines whether to cache the item when it is removed from the model.
-    If true, the item will be cached and available until another source model is
-    used or the cacheOnRemoval is set to false.
+    If true, the item will be cached and available until another source model,
+    key or value is used or the cacheOnRemoval is set to false.
 */
 bool ModelEntry::cacheOnRemoval() const
 {
@@ -138,24 +138,26 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
         return;
     }
 
-    connect(m_sourceModel, &QAbstractItemModel::modelReset, this, [this]() { resetIndex(); });
-    connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this, [this]() {
-        if(!m_index.isValid())
+    connect(m_sourceModel, &QAbstractItemModel::modelAboutToBeReset, this, &ModelEntry::onModelAboutToBeReset);
+    connect(m_sourceModel, &QAbstractItemModel::modelReset, this, &ModelEntry::findOrDropItem);
+    connect(m_sourceModel, &QAbstractItemModel::rowsInserted, this,
+            [this](const QModelIndex& /*parent*/, int first, int last) {
+        if(m_index.isValid())
+            setRow(m_index.row());
+        else
+            setIndex(findIndexInRange(first, last + 1));
+    });
+    connect(m_sourceModel, &QAbstractItemModel::rowsMoved, this, [this]() { setRow(m_index.row()); });
+    connect(m_sourceModel, &QAbstractItemModel::rowsRemoved, this, [this]() {
+        setRow(m_index.row());
+
+        // the key may be present in another row
+        if(m_trackedRowRemoved)
         {
+            m_trackedRowRemoved = false;
             resetIndex();
         }
     });
-    connect(m_sourceModel,
-            &QAbstractItemModel::rowsMoved,
-            this,
-            [this](const QModelIndex& /*parent*/, int start, int end, const QModelIndex& destination, int /*row*/) {
-                if(!m_index.isValid()) return;
-
-                if(m_index.row() >= destination.row() && m_index.row() <= destination.row() + (end - start))
-                {
-                    emit rowChanged();
-                }
-            });
     connect(m_sourceModel,
             &QAbstractItemModel::rowsAboutToBeRemoved,
             this,
@@ -164,11 +166,12 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
 
                 if(m_index.row() < first || m_index.row() > last) return;
 
+                m_trackedRowRemoved = true;
+
                 if(m_cacheOnRemoval)
                 {
+                    takeSnapshots();
                     cacheItem();
-                    setItemRemovedFromModel(true);
-                    setRow(-1);
                     return;
                 }
                 setAvailable(false);
@@ -178,6 +181,10 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
             &QAbstractItemModel::dataChanged,
             this,
             [this](const QModelIndex& topLeft, const QModelIndex& bottomRight, const auto& roles) {
+
+                // the tracked row is not affected
+                if(m_index.isValid() && (m_index.row() < topLeft.row() || m_index.row() > bottomRight.row()))
+                    return;
 
                 auto keysForRole = m_sourceModel->roleNames().keys(m_key.toUtf8());
 
@@ -198,23 +205,19 @@ void ModelEntry::setSourceModel(QAbstractItemModel* sourceModel)
 
                 if(m_index.data(keyRole) != m_value)
                 {
-                    auto index = findIndexInRange(m_index.row(), m_index.row() + 1);
-                    setIndex(index);
+                    // the key may be present in another row now
+                    resetIndex();
                     return;
                 }
 
-                if(topLeft.row() <= m_index.row() && m_index.row() <= bottomRight.row())
-                {
-                    updateItem(roles);
-                }
+                updateItem(roles);
             });
     connect(m_sourceModel, &QAbstractItemModel::layoutChanged, this, [this]() {
-        if(!m_index.isValid())
-        {
-            // Resetting just to cover cases where the rows are removed after the layout change
-            resetItem();
-        }
-        setRow(m_index.row());
+        // Some models, e.g. SortFilterProxyModel, add or remove rows this way
+        if(m_index.isValid())
+            setRow(m_index.row());
+        else
+            findOrDropItem();
     });
 
     emit sourceModelChanged();
@@ -225,7 +228,7 @@ void ModelEntry::setKey(const QString& key)
     if(m_key == key) return;
 
     m_key = key;
-    resetIndex();
+    findOtherItem();
     emit keyChanged();
 }
 
@@ -234,7 +237,7 @@ void ModelEntry::setValue(const QVariant& value)
     if(m_value == value) return;
 
     m_value = value;
-    resetIndex();
+    findOtherItem();
     emit valueChanged();
 }
 
@@ -244,8 +247,8 @@ void ModelEntry::setIndex(const QModelIndex& index)
 
     m_index = index;
 
-        setRow(m_index.row());
-        tryItemResetOrUpdate();
+    setRow(m_index.row());
+    tryItemResetOrUpdate();
 }
 
 void ModelEntry::setAvailable(bool available)
@@ -328,6 +331,7 @@ void ModelEntry::tryItemResetOrUpdate()
     }
 
     updateItem();
+    setRoles(m_item->keys());
     setAvailable(true);
 }
 
@@ -358,6 +362,7 @@ void ModelEntry::resetItem()
     {
         setRoles(m_item->keys());
         setAvailable(true);
+        setItemRemovedFromModel(false);
     }
 }
 
@@ -374,18 +379,32 @@ QStringList ModelEntry::fillItem(const QVector<int>& roles)
     if(!m_index.isValid() || !m_sourceModel) return {};
 
     QStringList filledRoles;
-    const auto& rolesRef = roles.isEmpty() ? m_sourceModel->roleNames().keys().toVector() : roles;
+    QVariantHash values;
+    const auto roleNames = m_sourceModel->roleNames();
+    const auto& rolesRef = roles.isEmpty() ? roleNames.keys().toVector() : roles;
 
     for(auto role : rolesRef)
     {
-        auto roleName = m_sourceModel->roleNames().value(role);
+        auto roleName = roleNames.value(role);
         auto roleValue = m_index.data(role);
 
         if(roleValue == m_item->value(roleName)) continue;
 
         filledRoles.append(roleName);
-        m_item->insert(roleName, roleValue);
+        values.insert(roleName, roleValue);
     }
+
+    // Every new key inserted separately rebuilds the meta-object of the map. In
+    // a bulk insertion a single name which is not allowed, e.g. "keys", makes
+    // all values rejected, so it's used only when it can be easily detected.
+    if(m_item->isEmpty())
+    {
+        m_item->insert(values);
+        if(!m_item->isEmpty()) return filledRoles;
+    }
+
+    for(auto it = values.cbegin(); it != values.cend(); ++it)
+        m_item->insert(it.key(), it.value());
 
     return filledRoles;
 }
@@ -418,9 +437,41 @@ bool ModelEntry::itemHasCorrectRoles() const
            itemKeys.size() == modelRoles.size();
 }
 
-void ModelEntry::cacheItem()
+void ModelEntry::onModelAboutToBeReset()
 {
-    if(!m_cacheOnRemoval) return;
+    // After the reset it's too late, objects held by the item may be already
+    // deleted.
+    if(m_cacheOnRemoval && m_index.isValid()) takeSnapshots();
+}
+
+// To be called when the tracked row is not known anymore, or was not found yet
+void ModelEntry::findOrDropItem()
+{
+    const bool hadItem = m_available && !m_itemRemovedFromModel;
+
+    resetIndex();
+
+    if(hadItem && !m_index.isValid())
+    {
+        if(m_snapshotsOwner)
+        {
+            cacheItem();
+        }
+        else
+        {
+            setRow(-1);
+            resetItem();
+        }
+    }
+
+    m_snapshots.clear();
+    m_snapshotsOwner.reset();
+}
+
+void ModelEntry::takeSnapshots()
+{
+    m_snapshots.clear();
+    m_snapshotsOwner.reset(new QObject);
 
     for(const auto& role : std::as_const(m_roles))
     {
@@ -431,8 +482,7 @@ void ModelEntry::cacheItem()
         auto roleValue = m_index.data(roleName);
 
         // Note: relying on QVariant::canConvert is not possible in this case
-        // because of https://bugreports.qt.io/browse/QTBUG-135619 (different
-        // behavior for Qt 5 and 6
+        // because of https://bugreports.qt.io/browse/QTBUG-135619
         const QObject* obj = roleValue.value<QObject*>();
 
         if(!obj)
@@ -440,15 +490,37 @@ void ModelEntry::cacheItem()
 
         if(auto model = qobject_cast<const QAbstractItemModel*>(obj))
         {
-            m_item->insert(role, QVariant::fromValue(new SnapshotModel(
-                                     *model, true, m_item.data())));
+            m_snapshots.insert(role, QVariant::fromValue(new SnapshotModel(
+                                         *model, true, m_snapshotsOwner.get())));
         }
         else
         {
-            const auto snapshot = new SnapshotObject(obj, m_item.data());
-            m_item->insert(role, QVariant::fromValue(snapshot->snapshot()));
+            const auto snapshot = new SnapshotObject(obj, m_snapshotsOwner.get());
+            m_snapshots.insert(role, QVariant::fromValue(snapshot->snapshot()));
         }
     }
+}
+
+void ModelEntry::cacheItem()
+{
+    for(auto it = m_snapshots.cbegin(); it != m_snapshots.cend(); ++it)
+        m_item->insert(it.key(), it.value());
+
+    m_snapshots.clear();
+    m_snapshotsOwner.release()->setParent(m_item.data());
+
+    setItemRemovedFromModel(true);
+    setRow(-1);
+}
+
+// To be called when the item is defined by other key or value
+void ModelEntry::findOtherItem()
+{
+    // The cached item is not the requested one anymore
+    if(m_itemRemovedFromModel)
+        resetCachedItem();
+    else
+        resetIndex();
 }
 
 void ModelEntry::resetCachedItem()

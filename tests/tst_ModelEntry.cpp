@@ -29,6 +29,8 @@ class TestModelEntry : public QObject
     QMetaProperty cacheOnRemovalProperty;
     QMetaProperty itemRemovedFromCacheProperty;
 
+    using Ranges = QList<QPair<int, int>>;
+
 private slots:
     void init()
     {
@@ -709,6 +711,59 @@ private slots:
         QCOMPARE(testObject->item()->value("key"), 1);
     }
 
+    void rowOfTrackedItemTest()
+    {
+        QQmlEngine engine;
+        ListModelWrapper sourceModel(engine, QJsonArray{
+            QJsonObject{{"key", 1}}, QJsonObject{{"key", 2}}, QJsonObject{{"key", 3}}, QJsonObject{{"key", 4}}});
+
+        testObject->setProperty("sourceModel", QVariant::fromValue(sourceModel.model()));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 3);
+        QCOMPARE(testObject->row(), 2);
+
+        QSignalSpy rowChangedSpy(testObject, &ModelEntry::rowChanged);
+        QSignalSpy itemChangedSpy(testObject, &ModelEntry::itemChanged);
+
+        // insertion before and after the tracked row
+        sourceModel.insert(0, QJsonObject{{"key", 5}});
+        QCOMPARE(testObject->row(), 3);
+        QCOMPARE(rowChangedSpy.count(), 1);
+
+        sourceModel.append(QJsonArray{QJsonObject{{"key", 6}}});
+        QCOMPARE(testObject->row(), 3);
+        QCOMPARE(rowChangedSpy.count(), 1);
+
+        // removal before and after the tracked row
+        sourceModel.remove(0, 2);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(rowChangedSpy.count(), 2);
+
+        sourceModel.remove(3);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(rowChangedSpy.count(), 2);
+
+        // tracked row moved, source: 2, 3, 4
+        sourceModel.move(1, 0);
+        QCOMPARE(testObject->row(), 0);
+        QCOMPARE(rowChangedSpy.count(), 3);
+
+        // other row moved over the tracked one, keys before: 3, 2, 4
+        sourceModel.move(2, 0);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(rowChangedSpy.count(), 4);
+
+        // move not affecting the tracked row, keys before: 4, 3, 2
+        sourceModel.append(QJsonArray{QJsonObject{{"key", 7}}});
+        sourceModel.move(2, 3);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(rowChangedSpy.count(), 4);
+
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->item()->value("key"), 3);
+        QCOMPARE(itemChangedSpy.count(), 0);
+    }
+
     void sourceModelResetTest()
     {
         QQmlEngine engine;
@@ -776,6 +831,119 @@ private slots:
         QCOMPARE(testObject->item()->value("key"), {});
     }
 
+    void itemNotPresentAfterSourceModelResetTest()
+    {
+        TestModel sourceModel({{"key", {1, 2, 3}}, {"color", {"red", "blue", "green"}}});
+
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 3);
+        QCOMPARE(testObject->row(), 2);
+
+        QSignalSpy itemChangedSpy(testObject, &ModelEntry::itemChanged);
+        QSignalSpy availableChangedSpy(testObject, &ModelEntry::availableChanged);
+        QSignalSpy rolesChangedSpy(testObject, &ModelEntry::rolesChanged);
+        QSignalSpy rowChangedSpy(testObject, &ModelEntry::rowChanged);
+
+        // item still present, in another row
+        sourceModel.reset({{"key", {3, 1}}, {"color", {"green", "red"}}});
+        QCOMPARE(testObject->row(), 0);
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->item()->value("color"), "green");
+        QCOMPARE(itemChangedSpy.count(), 0);
+        QCOMPARE(availableChangedSpy.count(), 0);
+        QCOMPARE(rowChangedSpy.count(), 1);
+
+        // item not present
+        sourceModel.reset({{"key", {1, 2}}, {"color", {"red", "blue"}}});
+        QCOMPARE(testObject->row(), -1);
+        QCOMPARE(testObject->available(), false);
+        QCOMPARE(testObject->itemRemovedFromModel(), false);
+        QCOMPARE(testObject->roles(), {});
+        QCOMPARE(testObject->item()->value("key"), {});
+        QCOMPARE(testObject->item()->value("color"), {});
+        QCOMPARE(itemChangedSpy.count(), 1);
+        QCOMPARE(availableChangedSpy.count(), 1);
+        QCOMPARE(rolesChangedSpy.count(), 1);
+        QCOMPARE(rowChangedSpy.count(), 2);
+
+        // still not present, nothing changes
+        sourceModel.resetAndClear();
+        QCOMPARE(itemChangedSpy.count(), 1);
+        QCOMPARE(availableChangedSpy.count(), 1);
+        QCOMPARE(rolesChangedSpy.count(), 1);
+        QCOMPARE(rowChangedSpy.count(), 2);
+
+        // present again
+        sourceModel.reset({{"key", {1, 3}}, {"color", {"red", "white"}}});
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->item()->value("color"), "white");
+    }
+
+    void itemCachedOnSourceModelResetTest()
+    {
+        QScopedPointer object {new QObject()};
+        object->setProperty("color", "red");
+        QScopedPointer subModel {new TestModel({{"key", {1}}, {"color", {"red"}}})};
+
+        TestModel sourceModel({{"key", {1, 2}},
+                               {"item", {QVariant::fromValue(object.data()), {}}},
+                               {"subModel", {QVariant::fromValue(subModel.data()), {}}}});
+
+        testObject->setProperty("cacheOnRemoval", true);
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 1);
+
+        QSignalSpy itemChangedSpy(testObject, &ModelEntry::itemChanged);
+        QSignalSpy availableChangedSpy(testObject, &ModelEntry::availableChanged);
+
+        // item still present, objects are not replaced with snapshots
+        sourceModel.reset();
+        QCOMPARE(testObject->row(), 0);
+        QCOMPARE(testObject->itemRemovedFromModel(), false);
+        QCOMPARE(testObject->item()->value("item"), QVariant::fromValue(object.data()));
+        QCOMPARE(testObject->item()->value("subModel"), QVariant::fromValue(subModel.data()));
+
+        // item not present, objects are deleted between the reset signals
+        connect(&sourceModel, &QAbstractItemModel::modelAboutToBeReset, this, [&] {
+            object.reset();
+            subModel.reset();
+        });
+        sourceModel.resetAndClear();
+
+        auto verifyCached = [&] {
+            QCOMPARE(testObject->row(), -1);
+            QCOMPARE(testObject->available(), true);
+            QCOMPARE(testObject->itemRemovedFromModel(), true);
+            QCOMPARE(testObject->item()->value("key"), 1);
+            QCOMPARE(testObject->item()->value("item").toMap().value("color"), "red");
+
+            auto cached = testObject->item()->value("subModel").value<QAbstractItemModel*>();
+            QVERIFY(cached);
+            QCOMPARE(cached->rowCount(), 1);
+            QCOMPARE(cached->index(0, 0).data(cached->roleNames().key("color")), "red");
+        };
+
+        verifyCached();
+
+        // the cached item is kept on the next reset
+        sourceModel.resetAndClear();
+        verifyCached();
+
+        QCOMPARE(itemChangedSpy.count(), 0);
+        QCOMPARE(availableChangedSpy.count(), 0);
+
+        // present again, with different roles
+        sourceModel.reset({{"key", {1}}, {"color", {"white"}}});
+        QCOMPARE(testObject->row(), 0);
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->itemRemovedFromModel(), false);
+        QCOMPARE(testObject->item()->value("color"), "white");
+        QVERIFY(!testObject->item()->contains("subModel"));
+    }
+
     void sourceModelRowsInsertedTest()
     {
         QQmlEngine engine;
@@ -823,7 +991,7 @@ private slots:
         QCOMPARE(testObject->item()->value("key"), 1);
         QCOMPARE(testObject->item()->value("color"), "red");
 
-        // inserting a new row -> nothing should change
+        // inserting a new row -> only the row should change
         sourceModel.insert(0, QJsonObject{{"key", 3}, {"color", "green"}});
 
         QCOMPARE(sourceModelChangedSpy.count(), 1);
@@ -832,10 +1000,10 @@ private slots:
         QCOMPARE(itemChangedSpy.count(), 1);
         QCOMPARE(availableChangedSpy.count(), 1);
         QCOMPARE(rolesChangedSpy.count(), 1);
-        QCOMPARE(rowChangedSpy.count(), 1);
+        QCOMPARE(rowChangedSpy.count(), 2);
 
-        QCOMPARE(testObject->row(), 0);
-        QCOMPARE(rowProperty.read(testObject), 0);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(rowProperty.read(testObject), 1);
         QCOMPARE(testObject->available(), true);
         QCOMPARE(availableProperty.read(testObject), true);
         QCOMPARE(testObject->roles().size(), 2);
@@ -852,7 +1020,7 @@ private slots:
         QCOMPARE(itemChangedSpy.count(), 2);
         QCOMPARE(availableChangedSpy.count(), 2);
         QCOMPARE(rolesChangedSpy.count(), 2);
-        QCOMPARE(rowChangedSpy.count(), 2);
+        QCOMPARE(rowChangedSpy.count(), 3);
 
         QCOMPARE(testObject->row(), -1);
         QCOMPARE(rowProperty.read(testObject), -1);
@@ -878,7 +1046,7 @@ private slots:
         QCOMPARE(itemChangedSpy.count(), 3);
         QCOMPARE(availableChangedSpy.count(), 3);
         QCOMPARE(rolesChangedSpy.count(), 3);
-        QCOMPARE(rowChangedSpy.count(), 3);
+        QCOMPARE(rowChangedSpy.count(), 4);
     }
 
     void sourceModelRowsRemovedTest()
@@ -1043,6 +1211,115 @@ private slots:
         QCOMPARE(testObject->item()->value("color"), "yellow");
     }
 
+    void keyMovedToOtherRowOnDataChangedTest_data()
+    {
+        QTest::addColumn<QList<int>>("keys");
+        QTest::addColumn<Ranges>("ranges");
+        QTest::addColumn<int>("expectedRow");
+
+        QTest::newRow("single signal, to row before") << QList{3, 2, 1, 4} << Ranges{{0, 3}} << 0;
+        QTest::newRow("single signal, to row after") << QList{1, 2, 4, 3} << Ranges{{2, 3}} << 3;
+        QTest::newRow("gained first, then lost") << QList{3, 2, 1, 4} << Ranges{{0, 0}, {2, 2}} << 0;
+        QTest::newRow("lost first, then gained") << QList{3, 2, 1, 4} << Ranges{{2, 2}, {0, 0}} << 0;
+        QTest::newRow("lost") << QList{1, 2, 5, 4} << Ranges{{0, 3}} << -1;
+    }
+
+    void keyMovedToOtherRowOnDataChangedTest()
+    {
+        QFETCH(QList<int>, keys);
+        QFETCH(const Ranges, ranges);
+        QFETCH(int, expectedRow);
+
+        // values are overwritten in place, with one signal for many rows
+        struct Model : QAbstractListModel
+        {
+            QList<int> keys{1, 2, 3, 4};
+
+            int rowCount(const QModelIndex& parent = {}) const override
+            {
+                return parent.isValid() ? 0 : keys.size();
+            }
+
+            QHash<int, QByteArray> roleNames() const override
+            {
+                return {{0, "key"}, {1, "name"}};
+            }
+
+            QVariant data(const QModelIndex& index, int role) const override
+            {
+                const auto key = keys.at(index.row());
+                return role == 0 ? QVariant(key) : QVariant(QString("name %1").arg(key));
+            }
+        } sourceModel;
+
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 3);
+        QCOMPARE(testObject->row(), 2);
+
+        for (const auto& [first, last] : ranges)
+        {
+            for (int i = first; i <= last; i++)
+                sourceModel.keys[i] = keys[i];
+
+            emit sourceModel.dataChanged(sourceModel.index(first), sourceModel.index(last));
+        }
+
+        const bool present = expectedRow != -1;
+
+        QCOMPARE(testObject->row(), expectedRow);
+        QCOMPARE(testObject->available(), present);
+        QCOMPARE(testObject->item()->value("key"), present ? QVariant(3) : QVariant());
+        QCOMPARE(testObject->item()->value("name"), present ? QVariant("name 3") : QVariant());
+    }
+
+    void unrelatedChangesDontReadSourceTest()
+    {
+        struct Model : TestModel
+        {
+            using TestModel::TestModel;
+            mutable int dataCalls = 0;
+            mutable int roleNamesCalls = 0;
+
+            QVariant data(const QModelIndex& index, int role) const override
+            {
+                dataCalls++;
+                return TestModel::data(index, role);
+            }
+
+            QHash<int, QByteArray> roleNames() const override
+            {
+                roleNamesCalls++;
+                return TestModel::roleNames();
+            }
+        } sourceModel({{"key", {1, 2, 3, 4}}, {"color", {"red", "blue", "green", "white"}}});
+
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 2);
+        QCOMPARE(testObject->row(), 1);
+
+        // change of other row
+        sourceModel.dataCalls = 0;
+        sourceModel.roleNamesCalls = 0;
+        emit sourceModel.dataChanged(sourceModel.index(2), sourceModel.index(3));
+        emit sourceModel.dataChanged(sourceModel.index(0), sourceModel.index(0));
+        QCOMPARE(sourceModel.dataCalls, 0);
+        QCOMPARE(sourceModel.roleNamesCalls, 0);
+
+        // only the inserted row is checked if the item is not present
+        testObject->setProperty("value", 10);
+        QCOMPARE(testObject->available(), false);
+
+        sourceModel.dataCalls = 0;
+        sourceModel.insert(2, {5, "black"});
+        QCOMPARE(sourceModel.dataCalls, 1);
+
+        sourceModel.insert(2, {10, "yellow"});
+        QCOMPARE(testObject->row(), 2);
+        QCOMPARE(testObject->item()->value("color"), "yellow");
+    }
+
     void sourceModelLayoutChangedTest()
     {
         TestModel sourceModel({{"key", {1, 2, 3}}, {"color", {"red", "blue", "green"}}});
@@ -1106,6 +1383,75 @@ private slots:
 
         QCOMPARE(testObject->item()->value("key"), 1);
         QCOMPARE(testObject->item()->value("color"), "red");
+    }
+
+    void rowsAddedOnLayoutChangedTest()
+    {
+        // mimics SortFilterProxyModel exposing rows on component completion
+        struct Model : TestModel
+        {
+            using TestModel::TestModel;
+            int count = 0;
+
+            int rowCount(const QModelIndex& parent = {}) const override
+            {
+                return qMin(count, TestModel::rowCount(parent));
+            }
+
+            void setCount(int newCount)
+            {
+                emit layoutAboutToBeChanged();
+                count = newCount;
+
+                const auto indexes = persistentIndexList();
+                for (const auto& index : indexes)
+                    if (index.row() >= count)
+                        changePersistentIndex(index, {});
+
+                emit layoutChanged();
+            }
+        } sourceModel({{"key", {1, 2, 3}}, {"color", {"red", "blue", "green"}}});
+
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 2);
+        QCOMPARE(testObject->available(), false);
+
+        QSignalSpy itemChangedSpy(testObject, &ModelEntry::itemChanged);
+
+        // the item is still not present
+        sourceModel.setCount(1);
+        QCOMPARE(testObject->available(), false);
+        QCOMPARE(itemChangedSpy.count(), 0);
+
+        sourceModel.setCount(3);
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(testObject->item()->value("color"), "blue");
+
+        sourceModel.setCount(1);
+        QCOMPARE(testObject->available(), false);
+        QCOMPARE(testObject->row(), -1);
+        QCOMPARE(testObject->item()->value("color"), {});
+    }
+
+    void cachedItemIsKeptOnLayoutChangedTest()
+    {
+        TestModel sourceModel({{"key", {1, 2, 3}}, {"color", {"red", "blue", "green"}}});
+
+        testObject->setProperty("cacheOnRemoval", true);
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 2);
+
+        sourceModel.remove(1);
+        QCOMPARE(testObject->itemRemovedFromModel(), true);
+
+        sourceModel.invert();
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->itemRemovedFromModel(), true);
+        QCOMPARE(testObject->row(), -1);
+        QCOMPARE(testObject->item()->value("color"), "blue");
     }
 
     void cacheOnSourceRemovalTest()
@@ -1549,6 +1895,29 @@ private slots:
         QCOMPARE(valueChangedSpy.count(), 2);
     }
 
+    void notAllowedRoleNameTest()
+    {
+        // "keys" is rejected by QQmlPropertyMap, other roles should not be affected
+        TestModel sourceModel({{"key", {1, 2}}, {"keys", {"a", "b"}}, {"color", {"red", "blue"}}});
+
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 2);
+
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->item()->value("key"), 2);
+        QCOMPARE(testObject->item()->value("color"), "blue");
+        QVERIFY(!testObject->item()->contains("keys"));
+
+        // update of a single role and of all roles
+        sourceModel.update(1, 2, "green");
+        QCOMPARE(testObject->item()->value("color"), "green");
+
+        sourceModel.reset({{"key", {2}}, {"keys", {"c"}}, {"color", {"white"}}});
+        QCOMPARE(testObject->item()->value("key"), 2);
+        QCOMPARE(testObject->item()->value("color"), "white");
+    }
+
     void itemObjectCleanupTest()
     {
         TestModel sourceModel1({{"key", {1, 2, 3}}, {"color", {"red", "blue", "green"}}});
@@ -1576,6 +1945,113 @@ private slots:
 
         // the item object should be destroyed
         QCOMPARE(deletedSpy.count(), 1);
+    }
+
+    void duplicatedKeyRowRemovedTest_data()
+    {
+        QTest::addColumn<bool>("cacheOnRemoval");
+
+        QTest::newRow("no cache") << false;
+        QTest::newRow("cache") << true;
+    }
+
+    void duplicatedKeyRowRemovedTest()
+    {
+        QFETCH(bool, cacheOnRemoval);
+
+        TestModel sourceModel({{"key", {1, 2, 2}}, {"color", {"red", "blue", "green"}}});
+
+        testObject->setProperty("cacheOnRemoval", cacheOnRemoval);
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 2);
+        QCOMPARE(testObject->row(), 1);
+
+        // the next row with that key is used
+        sourceModel.remove(1);
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->itemRemovedFromModel(), false);
+        QCOMPARE(testObject->row(), 1);
+        QCOMPARE(testObject->item()->value("color"), "green");
+
+        sourceModel.insert(0, {5, "black"});
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->row(), 2);
+
+        sourceModel.remove(2);
+        QCOMPARE(testObject->available(), cacheOnRemoval);
+        QCOMPARE(testObject->itemRemovedFromModel(), cacheOnRemoval);
+        QCOMPARE(testObject->row(), -1);
+    }
+
+    void rolesOfItemAccessedBeforeAvailableTest()
+    {
+        TestModel sourceModel({{"key", {1, 2}}, {"color", {"red", "blue"}}});
+
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 3);
+        QCOMPARE(testObject->available(), false);
+
+        // QQmlPropertyMap does it when a missing property is used in a binding
+        testObject->item()->insert("key", {});
+        testObject->item()->insert("color", {});
+
+        QSignalSpy rolesChangedSpy(testObject, &ModelEntry::rolesChanged);
+        testObject->setProperty("value", 2);
+
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->item()->value("color"), "blue");
+        QCOMPARE(rolesChangedSpy.count(), 1);
+
+        auto roles = testObject->roles();
+        roles.sort();
+        QCOMPARE(roles, QStringList({ "color", "key" }));
+    }
+
+    void cachedItemIsDroppedOnKeyOrValueChangeTest()
+    {
+        TestModel sourceModel({{"key", {1, 2, 3}}, {"color", {"red", "blue", "green"}}});
+
+        testObject->setProperty("cacheOnRemoval", true);
+        testObject->setProperty("sourceModel", QVariant::fromValue<QAbstractItemModel*>(&sourceModel));
+        testObject->setProperty("key", "key");
+        testObject->setProperty("value", 1);
+
+        sourceModel.remove(0);
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->itemRemovedFromModel(), true);
+        QCOMPARE(testObject->item()->value("color"), "red");
+
+        // not present in the model
+        QSignalSpy itemChangedSpy(testObject, &ModelEntry::itemChanged);
+        testObject->setProperty("value", 4);
+        QCOMPARE(testObject->available(), false);
+        QCOMPARE(testObject->itemRemovedFromModel(), false);
+        QCOMPARE(testObject->row(), -1);
+        QVERIFY(testObject->item()->isEmpty());
+        QCOMPARE(itemChangedSpy.count(), 1);
+
+        // present in the model
+        testObject->setProperty("value", 2);
+        sourceModel.remove(0);
+        QCOMPARE(testObject->itemRemovedFromModel(), true);
+        QCOMPARE(testObject->item()->value("color"), "blue");
+
+        testObject->setProperty("value", 3);
+        QCOMPARE(testObject->available(), true);
+        QCOMPARE(testObject->itemRemovedFromModel(), false);
+        QCOMPARE(testObject->row(), 0);
+        QCOMPARE(testObject->item()->value("color"), "green");
+
+        // other key
+        sourceModel.remove(0);
+        QCOMPARE(testObject->itemRemovedFromModel(), true);
+
+        testObject->setProperty("key", "color");
+        QCOMPARE(testObject->available(), false);
+        QCOMPARE(testObject->itemRemovedFromModel(), false);
+        QVERIFY(testObject->item()->isEmpty());
     }
 };
 

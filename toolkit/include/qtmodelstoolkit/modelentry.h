@@ -6,6 +6,8 @@
 #include <QQmlPropertyMap>
 #include <QStringList>
 
+#include <memory>
+
 namespace qtmt {
 
 class ModelEntry : public QObject
@@ -58,7 +60,11 @@ protected:
 
     QModelIndex findIndexInRange(int start, int end) const;
     bool itemHasCorrectRoles() const;
+    void onModelAboutToBeReset();
+    void findOrDropItem();
+    void takeSnapshots();
     void cacheItem();
+    void findOtherItem();
     void resetCachedItem();
 
 signals:
@@ -79,10 +85,15 @@ private:
     bool m_available{false};
     QStringList m_roles;
     int m_row{-1};
+    bool m_trackedRowRemoved{false}; // set until the removal is finished
     bool m_cacheOnRemoval{false};
     bool m_itemRemovedFromModel{false};
     QVariant m_value;
     QString m_key;
+
+    // copies of objects and models held by the item, used when it's cached
+    QVariantHash m_snapshots;
+    std::unique_ptr<QObject> m_snapshotsOwner;
 };
 
 } // namespace qtmt
