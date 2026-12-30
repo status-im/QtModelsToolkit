@@ -6,6 +6,7 @@
 #include "qtmodelstoolkit/groupingmodel.h"
 #include "qtmodelstoolkit/keysetfiltermodel.h"
 #include "qtmodelstoolkit/leftjoinmodel.h"
+#include "qtmodelstoolkit/modelchangetracker.h"
 #include "qtmodelstoolkit/modelcount.h"
 #include "qtmodelstoolkit/modelentry.h"
 #include "qtmodelstoolkit/modelquery.h"
@@ -30,6 +31,7 @@ void registerQmlTypes() {
     qmlRegisterType<GroupingModel>("QtModelsToolkit", 1, 0, "GroupingModel");
     qmlRegisterType<KeySetFilterModel>("QtModelsToolkit", 1, 0, "KeySetFilterModel");
     qmlRegisterType<LeftJoinModel>("QtModelsToolkit", 1, 0, "LeftJoinModel");
+    qmlRegisterType<ModelChangeTracker>("QtModelsToolkit", 1, 0, "ModelChangeTracker");
     qmlRegisterType<ModelEntry>("QtModelsToolkit", 1, 0, "ModelEntry");
     qmlRegisterType<MovableModel>("QtModelsToolkit", 1, 0, "MovableModel");
     qmlRegisterType<ObjectProxyModel>("QtModelsToolkit", 1, 0, "ObjectProxyModel");

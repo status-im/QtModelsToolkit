@@ -93,6 +93,13 @@ QtObject {
         },
         {
             group: "Utilities",
+            name: "ModelChangeTracker",
+            examples: [
+                { title: "Bindings reading rows", file: "ModelChangeTrackerBasics" }
+            ]
+        },
+        {
+            group: "Utilities",
             name: "ModelCount",
             examples: [
                 { title: "Row count in bindings", file: "ModelCountBasics" }

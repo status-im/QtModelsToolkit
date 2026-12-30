@@ -76,6 +76,10 @@ add_executable(GroupingModelTest tst_GroupingModel.cpp)
 target_link_libraries(GroupingModelTest ${PROJECT_NAME} ${PROJECT_NAME}TestLib)
 add_test(NAME GroupingModelTest COMMAND GroupingModelTest)
 
+add_executable(ModelChangeTrackerTest tst_ModelChangeTracker.cpp)
+target_link_libraries(ModelChangeTrackerTest ${PROJECT_NAME} ${PROJECT_NAME}TestLib)
+add_test(NAME ModelChangeTrackerTest COMMAND ModelChangeTrackerTest)
+
 add_executable(ModelCountTest tst_ModelCount.cpp)
 target_link_libraries(ModelCountTest ${PROJECT_NAME} ${PROJECT_NAME}TestLib)
 add_test(NAME ModelCountTest COMMAND ModelCountTest)

@@ -7,6 +7,7 @@ set(SOURCES
   src/groupingmodel.cpp
   src/keysetfiltermodel.cpp
   src/leftjoinmodel.cpp
+  src/modelchangetracker.cpp
   src/modelcount.cpp
   src/modelentry.cpp
   src/modelquery.cpp
@@ -30,6 +31,7 @@ set(HEADERS
   include/qtmodelstoolkit/groupingmodel.h
   include/qtmodelstoolkit/keysetfiltermodel.h
   include/qtmodelstoolkit/leftjoinmodel.h
+  include/qtmodelstoolkit/modelchangetracker.h
   include/qtmodelstoolkit/modelcount.h
   include/qtmodelstoolkit/modelentry.h
   include/qtmodelstoolkit/modelsyncedcontainer.h

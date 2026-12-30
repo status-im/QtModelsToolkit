@@ -67,6 +67,10 @@ Online documentation can be found here: https://status-im.github.io/QtModelsTool
   Additionally it can be configured to cache the entry when removed from the
   source model.
   
+- **ModelChangeTracker**
+  Counts changes of a model, which allows to re-evaluate bindings reading its
+  content.
+
 - **ModelQuery**
   Utility functions to inspect and query models, e.g. retrieving row data or
   role names.
