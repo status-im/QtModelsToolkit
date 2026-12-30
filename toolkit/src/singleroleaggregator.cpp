@@ -32,6 +32,10 @@ void SingleRoleAggregator::setRoleName(const QByteArray &roleName) {
 }
 
 bool SingleRoleAggregator::acceptRoles(const QVector<int>& roles) {
+   // Empty list means that all roles may be changed
+   if (roles.isEmpty())
+       return true;
+
    QHash<int, QByteArray> roleNames = model()->roleNames();
    for (const int role : roles) {
        if (roleNames.contains(role)) {

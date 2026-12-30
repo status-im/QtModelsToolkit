@@ -20,7 +20,9 @@ Aggregator::Aggregator(QObject* parent)
 /*!
     \qmlproperty any Aggregator::model
 
-    The source model used for aggregation.
+    The source model used for aggregation. When the model is destroyed, the
+    property is set to null and the value is recalculated asynchronously,
+    after returning to the event loop.
 */
 QAbstractItemModel* Aggregator::model() const
 {
@@ -66,29 +68,24 @@ void Aggregator:: connectToModel()
     if(m_model == nullptr)
         return;
 
+    // Other objects using that model (e.g. proxies) may not know yet that it's
+    // destroyed, notifying immediately may lead to accessing it via them.
+    connect(m_model, &QObject::destroyed, this, [this] {
+        // replaced in the meantime
+        if (m_model)
+            return;
+
+        emit modelChanged();
+    }, Qt::QueuedConnection);
+
     connect(m_model, &QAbstractItemModel::rowsInserted, this, &Aggregator::recalculate);
     connect(m_model, &QAbstractItemModel::rowsRemoved, this, &Aggregator::recalculate);
     connect(m_model, &QAbstractItemModel::modelReset, this, &Aggregator::recalculate);
 
-    // Some models (like SFPM) emit layoutAboutToBeChanged/layoutChanged while
-    // removing some rows in the meantime. If the row count is changed, then
-    // aggregation must be recalculated. In most cases, for regular layout
-    // change events it's not necessary to recalculate.
-    connect(m_model, &QAbstractItemModel::layoutAboutToBeChanged, this, [this] {
-        auto model = this->model();
-
-        if (model == nullptr)
-            return;
-
-        m_onLayoutToBeChangedCount = model->rowCount();
-    });
-
-    connect(m_model, &QAbstractItemModel::layoutChanged, this, [this] {
-        auto model = this->model();
-
-        if (model != nullptr && m_onLayoutToBeChangedCount != model->rowCount())
-            this->recalculate();
-    });
+    // The value may depend on the order of rows. Moreover, some models (like SFPM)
+    // add, remove or replace rows within a layout change.
+    connect(m_model, &QAbstractItemModel::rowsMoved, this, &Aggregator::recalculate);
+    connect(m_model, &QAbstractItemModel::layoutChanged, this, &Aggregator::recalculate);
 
     connect(m_model, &QAbstractItemModel::dataChanged, this,
           [this](auto&, auto&, const auto& roles) {

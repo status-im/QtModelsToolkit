@@ -14,8 +14,14 @@ class ChildSingleRoleAggregator : public SingleRoleAggregator {
 public:
     explicit ChildSingleRoleAggregator(QObject */*parent*/ = nullptr) {}
 
+    int calculationsCount = 0;
+
 protected slots:
-    QVariant calculateAggregation() override { return {}; }
+    QVariant calculateAggregation() override
+    {
+        calculationsCount++;
+        return {};
+    }
 };
 
 } // anonymous namespace
@@ -52,6 +58,38 @@ private slots:
         aggregator.setRoleName("balance");
         QCOMPARE(aggregator.roleName(), QString("balance"));
         QCOMPARE(roleNameSpy.count(), 3);
+    }
+
+    void testDataChangedRoles_data() {
+        QTest::addColumn<QVector<int>>("roles");
+        QTest::addColumn<bool>("recalculated");
+
+        QTest::newRow("aggregated role") << QVector<int>{ 1 } << true;
+        QTest::newRow("other role") << QVector<int>{ 0 } << false;
+        QTest::newRow("both roles") << QVector<int>{ 0, 1 } << true;
+
+        // empty list means that all roles may be changed
+        QTest::newRow("empty roles") << QVector<int>{} << true;
+    }
+
+    void testDataChangedRoles() {
+        QFETCH(QVector<int>, roles);
+        QFETCH(bool, recalculated);
+
+        ChildSingleRoleAggregator aggregator;
+        TestModel sourceModel({
+            { "chainId", { "12", "13" }},
+            { "balance", { "1", "2" }}
+        });
+
+        aggregator.setRoleName("balance");
+        aggregator.setModel(&sourceModel);
+        aggregator.calculationsCount = 0;
+
+        emit sourceModel.dataChanged(sourceModel.index(0, 0),
+                                     sourceModel.index(1, 0), roles);
+
+        QCOMPARE(aggregator.calculationsCount, recalculated ? 1 : 0);
     }
 };
 

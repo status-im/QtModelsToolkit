@@ -2,6 +2,7 @@
 
 #include <QAbstractListModel>
 #include <QObject>
+#include <QPointer>
 #include <QVariant>
 
 class QAbstractItemModel;
@@ -34,10 +35,8 @@ protected:
     virtual bool acceptRoles(const QVector<int>& /*roles*/) { return true; };
 
 private:
-    QAbstractItemModel* m_model = nullptr;
+    QPointer<QAbstractItemModel> m_model;
     QVariant m_value;
-
-    int m_onLayoutToBeChangedCount = 0;
 
     void connectToModel();
 };
