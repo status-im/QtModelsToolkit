@@ -3,6 +3,7 @@
 #include <QAbstractListModel>
 #include <QQmlListProperty>
 #include <QQmlParserStatus>
+#include <QPersistentModelIndex>
 #include <QPointer>
 
 #include <unordered_map>
@@ -100,7 +101,20 @@ private:
     void connectModelSlots(int index, QAbstractItemModel* model);
     void disconnectModelSlots(QAbstractItemModel* model);
 
+    bool isLayoutChangeInProgress() const;
+    void beginSourceLayoutChange(int sourceIndex);
+    void endSourceLayoutChange(int sourceIndex);
+
+    void replaceSourceRows(int sourceIndex);
+
+    void beginSourceReset(int sourceIndex);
+    void endSourceReset(int sourceIndex);
+
     int rowCountInternal() const;
+    int toSourceRow(int sourceIndex, int row) const;
+    int fromSourceRow(int sourceIndex, int row) const;
+    std::pair<int, int> fromSourceRows(int sourceIndex, int first,
+                                       int last) const;
     int countPrefix(int sourceIndex) const;
     void fetchRowCounts();
     void initializeIfNotEmpty(bool asReset = false);
@@ -125,9 +139,61 @@ private:
     std::vector<bool> m_rolesMappingInitializationFlags;
     std::vector<int> m_rowCounts;
 
-    // helpers for handling layoutChanged from source
-    QList<QPersistentModelIndex> m_layoutChangePersistentIndexes;
-    QModelIndexList m_proxyIndexes;
+    // Range of rows present in the source model but not exposed, see
+    // toSourceRow().
+    struct HiddenRows {
+        int first = 0;
+        int count = 0;
+    };
+
+    std::vector<HiddenRows> m_hiddenRows;
+
+    // Move started in the source model but not exposed yet
+    struct Move {
+        int first = 0;
+        int last = -1;
+        int destination = 0;
+
+        // index of the first moved row, updated by the source model just before
+        // notifying the end of the move
+        QPersistentModelIndex firstIndex {};
+
+        // set when another source sharing the same underlying model is already
+        // moved
+        bool sharedModelMoved = false;
+
+        bool isPending() const { return first <= last; }
+
+        // rows are already moved in the source model
+        bool isDone() const {
+            return isPending()
+                    && (sharedModelMoved || firstIndex.row() != first);
+        }
+        int map(int row) const;
+        Move inverted() const;
+    };
+
+    std::vector<Move> m_moves;
+
+    // State of layout change per source. Layout changes of multiple sources may
+    // overlap, they are exposed as a single one.
+    struct LayoutChange {
+        bool inProgress = false;
+
+        // finished or in progress, not applied to ConcatModel yet
+        bool pending = false;
+
+        // persistent indexes of ConcatModel and corresponding indexes of the
+        // source
+        QModelIndexList proxyIndexes;
+        QList<QPersistentModelIndex> sourceIndexes;
+    };
+
+    std::vector<LayoutChange> m_layoutChanges;
+
+    // Used when resets are propagated. Resets of multiple sources may overlap,
+    // they are exposed as a single one.
+    std::vector<bool> m_resetsInProgress;
 };
 
 } // namespace qtmt
