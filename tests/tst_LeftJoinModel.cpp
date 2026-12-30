@@ -1,11 +1,22 @@
 #include <QAbstractItemModelTester>
+#include <QDateTime>
+#include <QIdentityProxyModel>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QPoint>
+#include <QQmlEngine>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTest>
+#include <QUrl>
 
 #include <memory>
 
 #include <qtmodelstoolkit/leftjoinmodel.h>
+#include <qtmodelstoolkit/movablemodel.h>
+#include <qtmodelstoolkit/rolesrenamingmodel.h>
 
+#include <qtmodelstoolkit/testing/listmodelwrapper.h>
 #include <qtmodelstoolkit/testing/persistentindexestester.h>
 #include <qtmodelstoolkit/testing/testmodel.h>
 
@@ -14,6 +25,12 @@ using namespace qtmt;
 class TestLeftJoinModel: public QObject
 {
     Q_OBJECT
+
+    QQmlEngine engine;
+
+    static constexpr auto overlapWarning =
+            "LeftJoinModel: left and right models are changing at the same time. "
+            "Models based on the same source model are not supported.";
 
 private slots:
 
@@ -360,7 +377,7 @@ private slots:
             QCOMPARE(dataChangedSpy.count(), 1);
 
             QCOMPARE(dataChangedSpy.first().at(0), model.index(0, 0));
-            QCOMPARE(dataChangedSpy.first().at(1), model.index(model.rowCount() - 1, 0));
+            QCOMPARE(dataChangedSpy.first().at(1), model.index(0, 0));
             QCOMPARE(dataChangedSpy.first().at(2).value<QVector<int>>(), {2});
 
             QCOMPARE(model.rowCount(), 2);
@@ -571,8 +588,8 @@ private slots:
         rightModel.remove(1);
         QCOMPARE(dataChangedSpy.count(), 1);
 
-        QCOMPARE(dataChangedSpy.first().at(0), model.index(0, 0));
-        QCOMPARE(dataChangedSpy.first().at(1), model.index(model.rowCount() - 1, 0));
+        QCOMPARE(dataChangedSpy.first().at(0), model.index(1, 0));
+        QCOMPARE(dataChangedSpy.first().at(1), model.index(1, 0));
         QCOMPARE(dataChangedSpy.first().at(2).value<QVector<int>>(), {2});
 
         QCOMPARE(model.rowCount(), 2);
@@ -608,8 +625,8 @@ private slots:
         rightModel.insert(2, {"Community 3", "community_3"});
         QCOMPARE(dataChangedSpy.count(), 1);
 
-        QCOMPARE(dataChangedSpy.first().at(0), model.index(0, 0));
-        QCOMPARE(dataChangedSpy.first().at(1), model.index(model.rowCount() - 1, 0));
+        QCOMPARE(dataChangedSpy.first().at(0), model.index(2, 0));
+        QCOMPARE(dataChangedSpy.first().at(1), model.index(2, 0));
         QCOMPARE(dataChangedSpy.first().at(2).value<QVector<int>>(), {2});
 
         QCOMPARE(model.rowCount(), 3);
@@ -1323,66 +1340,747 @@ private slots:
         QCOMPARE(model.rowCount(), 3);
     }
 
-    void cacheTest()
+    void changesPropagationAfterRightModelChangedTest_data()
     {
+        QTest::addColumn<bool>("throughNull");
+        QTest::newRow("directly") << false;
+        QTest::newRow("through null") << true;
+    }
+
+    void changesPropagationAfterRightModelChangedTest()
+    {
+        QFETCH(bool, throughNull);
+
         TestModel leftModel({
-           { "id", { "1", "2", "3", "4" }},
-           { "communityId", { "c1", "c2", "c3", "c4" }}
+            { "title", { "Token 1", "Token 2", "Token 3"}},
+            { "communityId", { "community_1", "community_2", "community_1" }}
         });
 
         TestModel rightModel({
-           { "name", { "Community 1", "Community 2", "Community 3", "Community 4" }},
-           { "communityId", { "c1", "c2", "c3", "c4" }}
+            { "name", { "Community 1", "Community 2" }},
+            { "communityId", { "community_1", "community_2" }}
+        });
+
+        TestModel newRightModel({
+            { "name", { "Community A", "Community B" }},
+            { "communityId", { "community_1", "community_2" }}
         });
 
         LeftJoinModel model;
-        model.setCacheSize(2);
-        QCOMPARE(model.cacheSize(), 2);
+        QAbstractItemModelTester tester(&model);
 
         model.setLeftModel(&leftModel);
         model.setRightModel(&rightModel);
         model.setJoinRole("communityId");
 
-        // Access item 0 -> cache: [c1]
-        QCOMPARE(model.data(model.index(0, 0), 2), QString("Community 1"));
+        if (throughNull)
+            model.setRightModel(nullptr);
 
-        // Access item 1 -> cache: [c2, c1]
-        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community 2"));
+        model.setRightModel(&newRightModel);
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community B"));
 
-        // Access item 0 again -> cache: [c1, c2]
-        QCOMPARE(model.data(model.index(0, 0), 2), QString("Community 1"));
+        QSignalSpy dataChangedSpy(&model, &LeftJoinModel::dataChanged);
 
-        // Access item 2 -> cache: [c3, c1], item c2 is evicted
-        QCOMPARE(model.data(model.index(2, 0), 2), QString("Community 3"));
+        newRightModel.update(1, 0, "Community B Updated");
+        QCOMPARE(dataChangedSpy.count(), 1);
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community B Updated"));
 
-        // Access item 3 -> cache: [c4, c3], item c1 is evicted
-        QCOMPARE(model.data(model.index(3, 0), 2), QString("Community 4"));
+        newRightModel.update(1, 1, "community_3");
+        QCOMPARE(dataChangedSpy.count(), 2);
+        QCOMPARE(model.data(model.index(1, 0), 2), {});
 
-        // Now, if we access item 1, it should be a cache miss and it will be fetched.
-        // This will evict item c3. cache: [c2, c4]
-        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community 2"));
+        newRightModel.append({ "Community C", "community_2" });
+        QCOMPARE(dataChangedSpy.count(), 3);
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community C"));
 
-        // Check that cache is cleared when right model is reset
-        rightModel.reset({
-           { "name", { "C1", "C2", "C3", "C4" }},
-           { "communityId", { "c1", "c2", "c3", "c4" }}
+        newRightModel.remove(0);
+        QCOMPARE(dataChangedSpy.count(), 4);
+        QCOMPARE(model.data(model.index(0, 0), 2), {});
+
+        // previous model is not tracked any more
+        rightModel.update(0, 0, "Community 1 Updated");
+        QCOMPARE(dataChangedSpy.count(), 4);
+    }
+
+    void leftModelResetToNoRolesTest()
+    {
+        TestModel leftModel({
+            { "title", { "Token 1", "Token 2", "Token 3"}},
+            { "communityId", { "community_1", "community_2", "community_1" }}
         });
 
-        // Accessing item 1 again should give the new value
+        TestModel rightModel({
+            { "name", { "Community 1", "Community 2" }},
+            { "communityId", { "community_1", "community_2" }}
+        });
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        QCOMPARE(model.rowCount(), 3);
+
+        leftModel.reset({});
+        QCOMPARE(model.rowCount(), 0);
+
+        QSignalSpy modelResetSpy(&model, &LeftJoinModel::modelReset);
+
+        leftModel.appendAndInitRoles({
+            { "title", { "Token 4" }},
+            { "communityId", { "community_2" }}
+        });
+
+        QCOMPARE(modelResetSpy.count(), 1);
+        QCOMPARE(model.rowCount(), 1);
+        QCOMPARE(model.data(model.index(0, 0), 0), QString("Token 4"));
+        QCOMPARE(model.data(model.index(0, 0), 2), QString("Community 2"));
+
+        leftModel.append({ "Token 5", "community_1" });
+        QCOMPARE(modelResetSpy.count(), 1);
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community 1"));
+    }
+
+    void rightModelResetToNoRolesTest()
+    {
+        TestModel leftModel({
+            { "title", { "Token 1", "Token 2", "Token 3"}},
+            { "communityId", { "community_1", "community_2", "community_1" }}
+        });
+
+        TestModel rightModel({
+            { "name", { "Community 1", "Community 2" }},
+            { "communityId", { "community_1", "community_2" }}
+        });
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        QCOMPARE(model.rowCount(), 3);
+
+        rightModel.reset({});
+        QCOMPARE(model.rowCount(), 0);
+
+        QSignalSpy modelResetSpy(&model, &LeftJoinModel::modelReset);
+
+        rightModel.appendAndInitRoles({
+            { "name", { "Community 2" }},
+            { "communityId", { "community_2" }}
+        });
+
+        QCOMPARE(modelResetSpy.count(), 1);
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.data(model.index(0, 0), 2), {});
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community 2"));
+
+        rightModel.append({ "Community 1", "community_1" });
+        QCOMPARE(modelResetSpy.count(), 1);
+        QCOMPARE(model.data(model.index(0, 0), 2), QString("Community 1"));
+    }
+
+    void sourceChangesWhenNotInitializedTest()
+    {
+        TestModel leftModel({
+            { "title", { "Token 1", "Token 2", "Token 3"}},
+            { "communityId", { "community_1", "community_2", "community_1" }}
+        });
+
+        TestModel rightModel({
+            { "name", { "Community 1", "Community 2" }},
+            { "communityId", { "community_1", "community_2" }}
+        });
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        TestModel emptyModel;
+        QSignalSpy modelResetSpy(&model, &LeftJoinModel::modelReset);
+        QSignalSpy rowsInsertedSpy(&model, &LeftJoinModel::rowsInserted);
+        QSignalSpy rowsRemovedSpy(&model, &LeftJoinModel::rowsRemoved);
+        QSignalSpy dataChangedSpy(&model, &LeftJoinModel::dataChanged);
+
+        // right model without roles, join can't be established
+        model.setRightModel(&emptyModel);
+        QCOMPARE(modelResetSpy.count(), 1);
+        QCOMPARE(model.rowCount(), 0);
+
+        leftModel.append({ "Token 4", "community_2" });
+        leftModel.update(0, 0, "Token 1 Updated");
+        leftModel.remove(1);
+
+        QCOMPARE(model.rowCount(), 0);
+        QCOMPARE(rowsInsertedSpy.count(), 0);
+        QCOMPARE(rowsRemovedSpy.count(), 0);
+        QCOMPARE(dataChangedSpy.count(), 0);
+        QCOMPARE(modelResetSpy.count(), 1);
+
+        emptyModel.appendAndInitRoles({
+            { "name", { "Community A" }},
+            { "communityId", { "community_2" }}
+        });
+
+        QCOMPARE(modelResetSpy.count(), 2);
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.data(model.index(0, 0), 0), QString("Token 1 Updated"));
+        QCOMPARE(model.data(model.index(2, 0), 2), QString("Community A"));
+
+        // the same for the left model
+        model.setLeftModel(nullptr);
+        QCOMPARE(modelResetSpy.count(), 3);
+        QCOMPARE(model.rowCount(), 0);
+
+        emptyModel.append({ "Community B", "community_1" });
+        emptyModel.update(0, 0, "Community A Updated");
+        emptyModel.remove(0);
+
+        QCOMPARE(dataChangedSpy.count(), 0);
+        QCOMPARE(modelResetSpy.count(), 3);
+
+        model.setLeftModel(&leftModel);
+        QCOMPARE(modelResetSpy.count(), 4);
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community B"));
+    }
+
+    void rightModelChangesWithEmptyLeftModelTest()
+    {
+        TestModel leftModel(QList<QString>{ "title", "communityId" });
+
+        TestModel rightModel({
+            { "name", { "Community 1", "Community 2" }},
+            { "communityId", { "community_1", "community_2" }}
+        });
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        QCOMPARE(model.rowCount(), 0);
+        QCOMPARE(model.roleNames().count(), 3);
+
+        QSignalSpy dataChangedSpy(&model, &LeftJoinModel::dataChanged);
+
+        rightModel.update(0, 0, "Community 1 Updated");
+        rightModel.update(0, 1, "community_3");
+        rightModel.append({ "Community 4", "community_4" });
+        rightModel.remove(1);
+
+        QCOMPARE(dataChangedSpy.count(), 0);
+    }
+
+    void rightModelChangesRangeTest()
+    {
+        TestModel leftModel({
+            { "title", { "T1", "T2", "T3", "T4", "T5" }},
+            { "communityId", { "c1", "c2", "c3", "c2", "c4" }}
+        });
+
+        TestModel rightModel({
+            { "name", { "C1", "C2", "C3" }},
+            { "communityId", { "c1", "c2", "c3" }},
+            { "color", { "red", "green", "blue" }}
+        });
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+
+        model.setRolesToJoin({ "name" });
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        QCOMPARE(model.roleNames().value(2), QByteArray("name"));
+
+        QSignalSpy spy(&model, &LeftJoinModel::dataChanged);
+
+        const auto verifyRange = [&](int first, int last) {
+            QCOMPARE(spy.count(), 1);
+            QCOMPARE(spy.first().at(0), model.index(first, 0));
+            QCOMPARE(spy.first().at(1), model.index(last, 0));
+            QCOMPARE(spy.first().at(2).value<QVector<int>>(), {2});
+            spy.clear();
+        };
+
+        // the key used by multiple rows
+        rightModel.update(1, 0, "C2 Updated");
+        verifyRange(1, 3);
+        QCOMPARE(model.data(model.index(3, 0), 2), QString("C2 Updated"));
+
+        // role which is not joined
+        rightModel.update(1, 2, "yellow");
+        QCOMPARE(spy.count(), 0);
+
+        // not used key
+        rightModel.append({ "C5", "c5", "white" });
+        rightModel.update(3, 0, "C5 Updated");
+        rightModel.remove(3);
+        QCOMPARE(spy.count(), 0);
+
+        // key without a match so far, appended and then inserted
+        QCOMPARE(model.data(model.index(4, 0), 2), {});
+        rightModel.append({ "C4", "c4", "white" });
+        verifyRange(4, 4);
+        QCOMPARE(model.data(model.index(4, 0), 2), QString("C4"));
+
+        rightModel.remove(3);
+        verifyRange(4, 4);
+        QCOMPARE(model.data(model.index(4, 0), 2), {});
+
+        rightModel.insert(0, { "C4", "c4", "white" });
+        verifyRange(4, 4);
+        QCOMPARE(model.data(model.index(4, 0), 2), QString("C4"));
+        QCOMPARE(model.data(model.index(0, 0), 2), QString("C1"));
+
+        // changed key
+        rightModel.update(1, 1, "c5");
+        verifyRange(0, 4);
+        QCOMPARE(model.data(model.index(0, 0), 2), {});
+    }
+
+    void rightModelOrderChangeTest()
+    {
+        TestModel leftModel({
+            { "title", { "T1", "T2", "T3" }},
+            { "communityId", { "c1", "c2", "c3" }}
+        });
+
+        TestModel rightModel({
+            { "name", { "C1", "C2", "C3" }},
+            { "communityId", { "c1", "c2", "c3" }}
+        });
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        const auto verify = [&] {
+            QCOMPARE(model.data(model.index(0, 0), 2), QString("C1"));
+            QCOMPARE(model.data(model.index(1, 0), 2), QString("C2"));
+            QCOMPARE(model.data(model.index(2, 0), 2), QString("C3"));
+        };
+
+        verify();
+
+        // must be accessible also when the change is in progress
+        connect(&rightModel, &TestModel::layoutAboutToBeChanged, this, verify);
+
+        rightModel.invert();
+        verify();
+
+        // duplicated key, the first row is used
+        rightModel.append({ "C2 second", "c2" });
+        verify();
+
+        rightModel.remove(1);
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("C2 second"));
+    }
+
+    // The first matching row is used so change of the order affects joined values
+    // when keys are duplicated.
+    void rightModelDuplicatedKeysOrderChangeTest_data()
+    {
+        QTest::addColumn<bool>("move");
+        QTest::addColumn<bool>("readBefore");
+
+        QTest::newRow("move") << true << true;
+        QTest::newRow("layout change") << false << true;
+        QTest::newRow("move, keys not known") << true << false;
+        QTest::newRow("layout change, keys not known") << false << false;
+    }
+
+    void rightModelDuplicatedKeysOrderChangeTest()
+    {
+        QFETCH(bool, move);
+        QFETCH(bool, readBefore);
+
+        TestModel leftModel({
+            { "title", { "T1", "T2" }},
+            { "communityId", { "c1", "c2" }}
+        });
+
+        TestModel rightSource({
+            { "name", { "C1 first", "C2", "C1 second" }},
+            { "communityId", { "c1", "c2", "c1" }}
+        });
+
+        MovableModel rightModel;
+        rightModel.setSourceModel(&rightSource);
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        if (readBefore)
+            QCOMPARE(model.data(model.index(0, 0), 2), QString("C1 first"));
+
+        QSignalSpy movedSpy(&rightModel, &QAbstractItemModel::rowsMoved);
+        QSignalSpy dataChangedSpy(&model, &LeftJoinModel::dataChanged);
+
+        // new value must be already available when notified
+        QVariant notifiedValue;
+        connect(&model, &LeftJoinModel::dataChanged, this, [&] {
+            notifiedValue = model.data(model.index(0, 0), 2);
+        });
+
+        if (move)
+            rightModel.move(2, 0);
+        else
+            rightSource.invert();
+
+        QCOMPARE(movedSpy.count(), move ? 1 : 0);
+        QCOMPARE(dataChangedSpy.count(), 1);
+        QCOMPARE(dataChangedSpy.at(0).at(0), model.index(0, 0));
+        QCOMPARE(dataChangedSpy.at(0).at(1), model.index(1, 0));
+        QCOMPARE(dataChangedSpy.at(0).at(2).value<QVector<int>>(), { 2 });
+        QCOMPARE(notifiedValue, QString("C1 second"));
+    }
+
+    void rightModelUniqueKeysOrderChangeTest()
+    {
+        TestModel leftModel({
+            { "title", { "T1", "T2" }},
+            { "communityId", { "c1", "c2" }}
+        });
+
+        TestModel rightModel({
+            { "name", { "C1", "C2", "C3" }},
+            { "communityId", { "c1", "c2", "c3" }}
+        });
+
+        LeftJoinModel model;
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("C2"));
+
+        QSignalSpy dataChangedSpy(&model, &LeftJoinModel::dataChanged);
+
+        // joined values are the same, also when not read between the changes
+        rightModel.invert();
+        rightModel.invert();
+        QCOMPARE(dataChangedSpy.count(), 0);
+
+        // rows may be also removed within a layout change
+        rightModel.removeEverySecond();
+        QCOMPARE(dataChangedSpy.count(), 1);
+        QCOMPARE(model.rowCount(), 2);
+
+        const auto expected = [&](const QString& key, const QString& name) {
+            for (int i = 0; i < rightModel.rowCount(); i++)
+                if (rightModel.data(rightModel.index(i, 0), 1) == key)
+                    return QVariant(name);
+            return QVariant();
+        };
+
+        QCOMPARE(model.data(model.index(0, 0), 2), expected("c1", "C1"));
+        QCOMPARE(model.data(model.index(1, 0), 2), expected("c2", "C2"));
+        QVERIFY(rightModel.rowCount() < 3);
+    }
+
+    void keyTypesTest_data()
+    {
+        QTest::addColumn<QVariantList>("leftKeys");
+        QTest::addColumn<QVariantList>("rightKeys");
+        QTest::addColumn<bool>("matching");
+
+        const QVariantList ints{ 1, 2, 3 };
+        const QVariantList strings{ "1", "2", "3" };
+        const QVariantList longs{ qlonglong(1), qlonglong(2), qlonglong(3) };
+        const QVariantList doubles{ 1.0, 2.0, 3.0 };
+        const QVariantList urls{ QUrl("a:1"), QUrl("a:2"), QUrl("a:3") };
+        const QVariantList points{ QPoint(1, 1), QPoint(2, 2), QPoint(3, 3) };
+        const QVariantList mixed{ 1, "2", 3.0 };
+        const QVariantList uints{ 1u, 2u, 3u };
+        const QVariantList ulongs{ qulonglong(1), qulonglong(2), qulonglong(3) };
+        const QVariantList floats{ 1.0f, 2.0f, 3.0f };
+        const QVariantList enums{ QVariant::fromValue(Qt::AlignLeft),
+                    QVariant::fromValue(Qt::AlignRight),
+                    QVariant::fromValue(Qt::AlignHCenter) };
+        const QVariantList enumInts{ int(Qt::AlignLeft), int(Qt::AlignRight),
+                    int(Qt::AlignHCenter) };
+        const QVariantList fractions{ 1.5, 2.5, 3.5 };
+
+        constexpr auto big = Q_INT64_C(1) << 60;
+        const QVariantList bigLongs{ big, big + 1, big + 2 };
+        const QVariantList bigULongs{ quint64(big), quint64(big + 1),
+                    quint64(big + 2) };
+
+        const QVariantList negativeLongs{ qint64(-1), qint64(-2), qint64(-3) };
+        const QVariantList wrappedULongs{ quint64(-1), quint64(-2), quint64(-3) };
+
+        // 2^53 + 1 is the first integer not representable as double
+        constexpr auto limit = Q_INT64_C(1) << 53;
+        const QVariantList preciseLongs{ limit + 1, limit + 3, limit + 5 };
+        const QVariantList impreciseDoubles{ double(limit), double(limit + 4),
+                    double(limit + 8) };
+
+        const auto time = QDateTime::fromSecsSinceEpoch(1000).toUTC();
+        const QVariantList utcTimes{ time, time.addSecs(1), time.addSecs(2) };
+        const QVariantList offsetTimes{ time.toOffsetFromUtc(7200),
+                    time.addSecs(1).toOffsetFromUtc(7200),
+                    time.addSecs(2).toOffsetFromUtc(7200) };
+
+        QTest::newRow("int, int") << ints << ints << true;
+        QTest::newRow("long long, long long") << longs << longs << true;
+        QTest::newRow("string, string") << strings << strings << true;
+        QTest::newRow("double, double") << doubles << doubles << true;
+        QTest::newRow("url, url") << urls << urls << true;
+        QTest::newRow("not convertible to string") << points << points << true;
+        QTest::newRow("mixed, mixed") << mixed << mixed << true;
+
+        // numbers are matched regardless of the type
+        QTest::newRow("int, long long") << ints << longs << true;
+        QTest::newRow("int, unsigned int") << ints << uints << true;
+        QTest::newRow("int, unsigned long long") << ints << ulongs << true;
+        QTest::newRow("int, double") << ints << doubles << true;
+        QTest::newRow("double, int") << doubles << ints << true;
+        QTest::newRow("int, float") << ints << floats << true;
+        QTest::newRow("int, enum") << enumInts << enums << true;
+        QTest::newRow("big long long, big unsigned long long")
+                << bigLongs << bigULongs << true;
+        QTest::newRow("fractions, fractions") << fractions << fractions << true;
+
+        // different numbers which are equal after conversion
+        QTest::newRow("int, fractions") << ints << fractions << false;
+        QTest::newRow("negative long long, unsigned long long")
+                << negativeLongs << wrappedULongs << false;
+        QTest::newRow("long long, double without enough precision")
+                << preciseLongs << impreciseDoubles << false;
+
+        // the same moments in different time zones
+        QTest::newRow("date time, date time") << utcTimes << offsetTimes << true;
+
+        // values are equal but types differ
+        QTest::newRow("int, string") << ints << strings << false;
+        QTest::newRow("string, double") << strings << doubles << false;
+    }
+
+    void keyTypesTest()
+    {
+        QFETCH(QVariantList, leftKeys);
+        QFETCH(QVariantList, rightKeys);
+        QFETCH(bool, matching);
+
+        TestModel leftModel({
+            { "title", { "T1", "T2", "T3" }},
+            { "key", leftKeys }
+        });
+
+        TestModel rightModel({
+            { "name", { "N1", "N2" }},
+            { "key", { rightKeys[0], rightKeys[1] }}
+        });
+
+        LeftJoinModel model;
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("key");
+
+        const auto value = [&model](int row) {
+            return model.data(model.index(row, 0), 2);
+        };
+
+        const auto expected = [matching](const QString& name) {
+            return matching ? QVariant(name) : QVariant();
+        };
+
+        QCOMPARE(value(0), expected("N1"));
+        QCOMPARE(value(1), expected("N2"));
+        QCOMPARE(value(2), {});
+
+        QSignalSpy dataChangedSpy(&model, &LeftJoinModel::dataChanged);
+        const auto change = matching ? 1 : 0;
+
+        rightModel.append({ "N3", rightKeys[2] });
+        QCOMPARE(dataChangedSpy.count(), change);
+        QCOMPARE(value(2), expected("N3"));
+
+        rightModel.update(1, 0, "N2 Updated");
+        QCOMPARE(dataChangedSpy.count(), 2 * change);
+        QCOMPARE(value(1), expected("N2 Updated"));
+
+        // rows are looked up without the index during the change
+        QVariant valueDuringRemoval;
+        connect(&rightModel, &QAbstractItemModel::rowsAboutToBeRemoved, this, [&] {
+            valueDuringRemoval = value(2);
+        });
+
+        rightModel.remove(0);
+        QCOMPARE(valueDuringRemoval, expected("N3"));
+        QCOMPARE(dataChangedSpy.count(), 3 * change);
+        QCOMPARE(value(0), {});
+        QCOMPARE(value(2), expected("N3"));
+    }
+
+    // "1" and "01" are not equal but both are equal to 1.0 when compared as
+    // QVariants. The result can't depend on the order of reading.
+    void equalKeysOfDifferentTypesTest()
+    {
+        TestModel leftModel({
+            { "title", { "T1", "T2", "T3" }},
+            { "key", { "1", 1.0, "01" }}
+        });
+
+        TestModel rightModel({
+            { "name", { "N1", "N2" }},
+            { "key", { "01", 2 }}
+        });
+
+        LeftJoinModel model;
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("key");
+
+        for (auto row : { 1, 0, 2, 0, 1 })
+            QCOMPARE(model.data(model.index(row, 0), 2),
+                     row == 2 ? QVariant("N1") : QVariant());
+    }
+
+    void rightModelResetContentTest()
+    {
+        TestModel leftModel({
+           { "id", { "1", "2" }},
+           { "communityId", { "c1", "c2" }}
+        });
+
+        TestModel rightModel({
+           { "name", { "Community 1", "Community 2" }},
+           { "communityId", { "c1", "c2" }}
+        });
+
+        LeftJoinModel model;
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        QCOMPARE(model.data(model.index(1, 0), 2), QString("Community 2"));
+
+        rightModel.reset({
+           { "name", { "C2", "C1" }},
+           { "communityId", { "c2", "c1" }}
+        });
+
         QCOMPARE(model.data(model.index(1, 0), 2), QString("C2"));
     }
 
-    void benchmarkDataAccess_data()
+    void joinRoleSetToSameValueTest()
     {
-        QTest::addColumn<bool>("useCache");
-        QTest::newRow("with cache") << true;
-        QTest::newRow("without cache") << false;
+        TestModel leftModel({
+           { "title", { "Token 1", "Token 2" }},
+           { "communityId", { "community_1", "community_2" }}
+        });
+
+        TestModel rightModel({
+           { "name", { "Community 1", "Community 2" }},
+           { "communityId", { "community_1", "community_2" }}
+        });
+
+        LeftJoinModel model;
+        QSignalSpy joinRoleSpy(&model, &LeftJoinModel::joinRoleChanged);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("communityId");
+
+        QCOMPARE(joinRoleSpy.count(), 1);
+
+        // e.g. a binding re-evaluated to the same value
+        QTest::failOnWarning(QRegularExpression(".*"));
+        model.setJoinRole("communityId");
+
+        QCOMPARE(joinRoleSpy.count(), 1);
+        QCOMPARE(model.joinRole(), "communityId");
+        QCOMPARE(model.rowCount(), 2);
+    }
+
+    void joinRoleChangeTest()
+    {
+        TestModel leftModel({
+           { "title", { "Token 1", "Token 2" }},
+           { "communityId", { "community_1", "community_2" }}
+        });
+
+        TestModel rightModel({
+           { "title", { "Community 1", "Community 2" }},
+           { "communityId", { "community_1", "community_2" }}
+        });
+
+        LeftJoinModel model;
+        QSignalSpy joinRoleSpy(&model, &LeftJoinModel::joinRoleChanged);
+
+        model.setJoinRole("communityId");
+
+        QTest::ignoreMessage(QtWarningMsg, "Changing join role is not supported!");
+        model.setJoinRole("title");
+
+        QCOMPARE(joinRoleSpy.count(), 1);
+        QCOMPARE(model.joinRole(), "communityId");
+    }
+
+    void rolesToJoinChangedAfterInitializationTest()
+    {
+        TestModel leftModel({
+           { "title", { "Token 1", "Token 2" }},
+           { "communityId", { "community_1", "community_2" }}
+        });
+
+        TestModel rightModel({
+           { "name", { "Community 1", "Community 2" }},
+           { "communityId", { "community_1", "community_2" }},
+           { "other", { "other_1", "other_2" }}
+        });
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+        QSignalSpy rolesToJoinSpy(&model, &LeftJoinModel::rolesToJoinChanged);
+
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setRolesToJoin({ "name" });
+        model.setJoinRole("communityId");
+
+        QHash<int, QByteArray> roles{{0, "title" }, {1, "communityId"}, {2, "name"}};
+        QCOMPARE(model.roleNames(), roles);
+        QCOMPARE(rolesToJoinSpy.count(), 1);
+
+        // the same value, e.g. a re-evaluated binding
+        QTest::failOnWarning(QRegularExpression(".*"));
+        model.setRolesToJoin({ "name" });
+        QCOMPARE(rolesToJoinSpy.count(), 1);
+
+        QTest::ignoreMessage(QtWarningMsg,
+            "Changing roles to join after initialization is not supported!");
+        model.setRolesToJoin({ "name", "other" });
+
+        QCOMPARE(rolesToJoinSpy.count(), 1);
+        QCOMPARE(model.rolesToJoin(), QStringList{ "name" });
+        QCOMPARE(model.roleNames(), roles);
     }
 
     void benchmarkDataAccess()
     {
-        QFETCH(bool, useCache);
-
         const int rowCount = 10000;
         QVariantList leftIds, leftCommunityIds;
         for(int i = 0; i < rowCount; ++i) {
@@ -1407,15 +2105,6 @@ private slots:
         });
 
         LeftJoinModel model;
-        if (useCache) {
-            model.setCacheSize(10000);
-        } else {
-            // A size of 1 is the minimal QCache size that does something,
-            // but it's effectively "no real cache" for random access.
-            // It behaves similarly to the original m_lastUsedRightModelIndex.
-            model.setCacheSize(1);
-        }
-
         model.setLeftModel(&leftModel);
         model.setRightModel(&rightModel);
         model.setJoinRole("communityId");
@@ -1433,6 +2122,246 @@ private slots:
                 }
             }
         }
+    }
+
+    void rightModelRowsReplacedWithinLayoutChangeTest()
+    {
+        TestModel leftModel({{ "id", { 1, 2, 3 }}});
+
+        // replaces the last row, the number of rows remains the same
+        struct RightModel : TestModel
+        {
+            using TestModel::TestModel;
+            int offset = 0;
+
+            int rowCount(const QModelIndex& parent = {}) const override
+            {
+                return parent.isValid() ? 0 : 2;
+            }
+
+            QVariant data(const QModelIndex& index, int role) const override
+            {
+                return TestModel::data(createIndex(index.row() * (offset + 1), 0), role);
+            }
+
+            void setOffset(int newOffset)
+            {
+                emit layoutAboutToBeChanged();
+                offset = newOffset;
+                emit layoutChanged();
+            }
+        } rightModel({{ "id", { 1, 2, 3 }}, { "title", { "t1", "t2", "t3" }}});
+
+        LeftJoinModel model;
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("id");
+
+        const auto titles = [&model] {
+            QStringList titles;
+            for (int i = 0; i < model.rowCount(); i++)
+                titles << model.index(i, 0).data(model.roleNames().key("title")).toString();
+            return titles;
+        };
+
+        QCOMPARE(titles(), QStringList({ "t1", "t2", "" }));
+
+        QSignalSpy dataChangedSpy(&model, &LeftJoinModel::dataChanged);
+
+        rightModel.setOffset(1);
+        QCOMPARE(dataChangedSpy.count(), 1);
+        QCOMPARE(titles(), QStringList({ "t1", "", "t3" }));
+
+        // nothing changed
+        rightModel.setOffset(1);
+        QCOMPARE(dataChangedSpy.count(), 1);
+    }
+
+    void rowsAndRolesProvidedByLayoutChangeTest_data()
+    {
+        QTest::addColumn<bool>("left");
+
+        QTest::newRow("left") << true;
+        QTest::newRow("right") << false;
+    }
+
+    // SortFilterProxyModel provides rows this way when it's completed
+    void rowsAndRolesProvidedByLayoutChangeTest()
+    {
+        QFETCH(bool, left);
+
+        struct Model : TestModel
+        {
+            using TestModel::TestModel;
+            bool ready = true;
+
+            int rowCount(const QModelIndex& parent = {}) const override
+            {
+                return ready ? TestModel::rowCount(parent) : 0;
+            }
+
+            QHash<int, QByteArray> roleNames() const override
+            {
+                return ready ? TestModel::roleNames() : QHash<int, QByteArray>();
+            }
+        };
+
+        Model leftModel({{ "id", { 1, 2 }}, { "name", { "n1", "n2" }}});
+        Model rightModel({{ "id", { 1, 2 }}, { "title", { "t1", "t2" }}});
+
+        auto& lateModel = left ? leftModel : rightModel;
+        lateModel.ready = false;
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("id");
+
+        QCOMPARE(model.rowCount(), 0);
+        QVERIFY(model.roleNames().isEmpty());
+
+        emit lateModel.layoutAboutToBeChanged();
+        lateModel.ready = true;
+        emit lateModel.layoutChanged();
+
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.roleNames().size(), 3);
+        QCOMPARE(model.index(1, 0).data(model.roleNames().key("title")), "t2");
+    }
+
+    void leftModelResetWithoutRightModelTest()
+    {
+        TestModel leftModel({{ "id", { 1, 2 }}, { "name", { "n1", "n2" }}});
+        auto rightModel = std::make_unique<TestModel>(
+            QList<QPair<QString, QVariantList>> {
+                { "id", { 1, 2 }}, { "title", { "t1", "t2" }}
+            });
+        TestModel rightModel2({{ "id", { 1, 2 }}, { "title", { "t3", "t4" }}});
+
+        LeftJoinModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setLeftModel(&leftModel);
+        model.setRightModel(rightModel.get());
+        model.setJoinRole("id");
+
+        const auto roleNames = model.roleNames();
+        const auto titleRole = roleNames.key("title");
+
+        // rows of the left model remain
+        rightModel.reset();
+        QCOMPARE(model.rowCount(), 2);
+
+        leftModel.reset({{ "id", { 1, 2, 3 }}, { "name", { "n1", "n2", "n3" }}});
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.roleNames(), roleNames);
+        QCOMPARE(model.index(2, 0).data(roleNames.key("name")), "n3");
+        QCOMPARE(model.index(0, 0).data(titleRole), {});
+
+        model.setRightModel(&rightModel2);
+        QCOMPARE(model.index(0, 0).data(titleRole), "t3");
+
+        // different roles
+        model.setRightModel(nullptr);
+        leftModel.reset({{ "id", { 1, 2 }}, { "label", { "l1", "l2" }}});
+        QCOMPARE(model.rowCount(), 0);
+
+        model.setRightModel(&rightModel2);
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.index(1, 0).data(model.roleNames().key("label")), "l2");
+        QCOMPARE(model.index(1, 0).data(model.roleNames().key("title")), "t4");
+    }
+
+    void initializationDuringLeftModelChangeTest()
+    {
+        // without roles until the first row is inserted, the right model provides
+        // the row when insertion to the left one is not finished yet
+        ListModelWrapper source(engine);
+
+        RoleRename rename;
+        rename.setFrom("name");
+        rename.setTo("rightName");
+
+        RolesRenamingModel rightModel;
+        auto mapping = rightModel.mapping();
+        mapping.append(&mapping, &rename);
+        rightModel.setSourceModel(source);
+
+        // connected as the second one, so it's notified later
+        QIdentityProxyModel leftModel;
+        leftModel.setSourceModel(source);
+
+        LeftJoinModel model;
+        model.setLeftModel(&leftModel);
+        model.setRightModel(&rightModel);
+        model.setJoinRole("key");
+
+        QCOMPARE(model.rowCount(), 0);
+        QVERIFY(model.roleNames().isEmpty());
+
+        QSignalSpy resetSpy(&model, &LeftJoinModel::modelReset);
+        QSignalSpy insertSpy(&model, &LeftJoinModel::rowsInserted);
+
+        QTest::ignoreMessage(QtWarningMsg, overlapWarning);
+        source.append(QJsonArray {
+            QJsonObject {{ "key", 1 }, { "name", "n1" }}
+        });
+
+        QCOMPARE(resetSpy.count(), 1);
+        QCOMPARE(insertSpy.count(), 0);
+        QCOMPARE(model.rowCount(), 1);
+
+        const auto roles = model.roleNames();
+        QCOMPARE(model.index(0, 0).data(roles.key("name")), "n1");
+        QCOMPARE(model.index(0, 0).data(roles.key("rightName")), "n1");
+    }
+
+    void overlappingChangesWarningTest()
+    {
+        TestModel source({{ "id", { 1, 2 }}, { "name", { "n1", "n2" }}});
+        TestModel other({{ "id", { 1, 2 }}, { "title", { "t1", "t2" }}});
+
+        RoleRename rename;
+        rename.setFrom("name");
+        rename.setTo("rightName");
+
+        RolesRenamingModel renamed;
+        auto mapping = renamed.mapping();
+        mapping.append(&mapping, &rename);
+        renamed.setSourceModel(&source);
+
+        LeftJoinModel model;
+        model.setLeftModel(&source);
+        model.setRightModel(&other);
+        model.setJoinRole("id");
+
+        int warnings = 0;
+        static int* counter = nullptr;
+        counter = &warnings;
+
+        const auto previousHandler = qInstallMessageHandler(
+                    [](QtMsgType, const QMessageLogContext&, const QString& msg) {
+            if (msg == overlapWarning)
+                (*counter)++;
+        });
+        const auto restoreHandler = qScopeGuard([previousHandler] {
+            qInstallMessageHandler(previousHandler);
+        });
+
+        // independent models
+        source.insert(0, { 3, "n3" });
+        other.insert(0, { 3, "t3" });
+        source.remove(0);
+        other.remove(0);
+        QCOMPARE(warnings, 0);
+
+        // common source, reported once
+        model.setRightModel(&renamed);
+        QCOMPARE(warnings, 0);
+        source.insert(0, { 3, "n3" });
+        QCOMPARE(warnings, 1);
+        source.remove(0);
+        QCOMPARE(warnings, 1);
     }
 };
 
