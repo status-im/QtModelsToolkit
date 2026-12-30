@@ -129,7 +129,26 @@ QQmlListProperty<RoleRename> RolesRenamingModel::mapping()
             return;
         }
 
+        // e.g. conditional element evaluated to null
+        if (element == nullptr)
+            return;
+
         model->m_mapping.append(element);
+        model->invalidateRoleNames();
+
+        // names may be set later, e.g. when defined via bindings
+        connect(element, &RoleRename::fromChanged,
+                model, &RolesRenamingModel::invalidateRoleNames);
+        connect(element, &RoleRename::toChanged,
+                model, &RolesRenamingModel::invalidateRoleNames);
+
+        connect(element, &QObject::destroyed, model, [model, element] {
+            model->m_mapping.removeAll(element);
+
+            // role names already provided to consumers stay unchanged
+            if (model->m_roleNames.isEmpty())
+                model->invalidateRoleNames();
+        });
     };
 
     return list;
@@ -137,15 +156,50 @@ QQmlListProperty<RoleRename> RolesRenamingModel::mapping()
 
 QHash<int, QByteArray> RolesRenamingModel::roleNames() const
 {
-    const auto roles = sourceModel() ? sourceModel()->roleNames() : QHash<int, QByteArray>{};
+    const auto roles = sourceModel() ? sourceModel()->roleNames()
+                                     : QHash<int, QByteArray>{};
 
+    // Source's role names may change without any notification (e.g. on first
+    // insertion to ListModel) so they need to be compared every time.
+    if (roles != m_sourceRoleNames) {
+        m_sourceRoleNames = roles;
+        m_roleNames = remap(roles);
+    }
+
+    return m_roleNames;
+}
+
+void RolesRenamingModel::invalidateRoleNames()
+{
+    m_sourceRoleNames.clear();
+    m_roleNames.clear();
+}
+
+QHash<int, QByteArray> RolesRenamingModel::remap(
+        const QHash<int, QByteArray>& roles) const
+{
     if (roles.isEmpty())
         return roles;
 
     QHash<QString, RoleRename*> renameMap;
 
-    for (const auto rename : m_mapping)
+    for (const auto rename : m_mapping) {
+        if (rename->from().isEmpty() || rename->to().isEmpty()) {
+            qWarning().nospace()
+                    << "RolesRenamingModel: mapping from " << rename->from()
+                    << " to " << rename->to() << " is ignored, both names must "
+                       "be set before fetching role names!";
+            continue;
+        }
+
+        if (renameMap.contains(rename->from())) {
+            qWarning().nospace()
+                    << "RolesRenamingModel: role " << rename->from()
+                    << " is mapped multiple times, the last mapping is used!";
+        }
+
         renameMap.insert(rename->from(), rename);
+    }
 
     QHash<int, QByteArray> remapped;
     remapped.reserve(roles.size());
