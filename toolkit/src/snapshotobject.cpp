@@ -85,9 +85,8 @@ QVariantMap SnapshotObject::objectToVariantMap(const QObject* object)
 
     const auto metaObject = object->metaObject();
     const auto count = metaObject->propertyCount();
-    const auto propertyOffset = metaObject->propertyOffset();
 
-    for(int i = propertyOffset; i < propertyOffset + count; i++)
+    for(int i = metaObject->propertyOffset(); i < count; i++)
     {
         const auto property = metaObject->property(i);
         const auto name = property.name();

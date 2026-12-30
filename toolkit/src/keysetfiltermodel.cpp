@@ -1,5 +1,7 @@
 #include "qtmodelstoolkit/keysetfiltermodel.h"
 
+#include <QSignalBlocker>
+
 namespace qtmt {
 
 namespace {
@@ -122,10 +124,18 @@ void KeySetFilterModel::setKeys(const QStringList& keys)
     m_keyList = keys;
     m_keys = std::move(set);
 
-    if (reset)
+    if (reset) {
+        // Rows are determined again by the base class in a handler of modelReset,
+        // but signal handlers defined in QML are called earlier.
+        {
+            const QSignalBlocker blocker(this);
+            invalidate();
+        }
+
         endResetModel();
-    else
+    } else {
         endKeysFilterChange();
+    }
 
     emit keysChanged();
 }
