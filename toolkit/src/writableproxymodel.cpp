@@ -498,7 +498,6 @@ bool WritableProxyModelPrivate::removeRows(int row, int count, const QModelIndex
     createProxyToSourceRowMap();
     q.endRemoveRows();
 
-    checkForDirtyRemoval({}, {});
     return true;
 }
 
@@ -994,7 +993,11 @@ bool WritableProxyModel::setItemData(const QModelIndex& index, const QMap<int, Q
 
 bool WritableProxyModel::removeRows(int row, int count, const QModelIndex& parent)
 {
-    return d->removeRows(row, count, parent);;
+    if (!d->removeRows(row, count, parent))
+        return false;
+
+    d->checkForDirtyRemoval({}, {});
+    return true;
 }
 
 bool WritableProxyModel::insertRows(int row, int count, const QModelIndex& parent)
@@ -1115,6 +1118,7 @@ void WritableProxyModel::onRowsInserted(const QModelIndex& parent, int first, in
             {
                 //rowToRemove remains in place if the proxy row is removed
                 d->removeRows(rowToRemove, 1, {});
+                d->checkForDirtyRemoval({}, {});
                 continue;
             }
             rowToRemove++;

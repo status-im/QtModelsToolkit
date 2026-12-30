@@ -1786,6 +1786,35 @@ private slots:
         QCOMPARE(model.dirty(), true);
     }
 
+    void dirtyNotChangedWhenSourceRowRemovedTest()
+    {
+        TestModel source(QList<QPair<QString, QVariantList>> {
+            { "id", { 1, 2, 3, 4 }}, { "name", { "a", "b", "c", "d" }}
+        });
+
+        WritableProxyModel model;
+        QAbstractItemModelTester tester(&model);
+        model.setSourceModel(&source);
+
+        QSignalSpy dirtySpy(&model, &WritableProxyModel::dirtyChanged);
+
+        // nothing modified
+        source.remove(1);
+        QCOMPARE(model.rowCount(), 3);
+        QCOMPARE(model.dirty(), false);
+        QCOMPARE(dirtySpy.count(), 0);
+
+        // another row modified
+        QVERIFY(model.setData(model.index(0, 0), 10, 0));
+        QCOMPARE(model.dirty(), true);
+        QCOMPARE(dirtySpy.count(), 1);
+
+        source.remove(2);
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.dirty(), true);
+        QCOMPARE(dirtySpy.count(), 1);
+    }
+
     void sourceDataChangesWhenProxyIsModifiedTest()
     {
         using Ranges = QList<std::pair<int, int>>;
