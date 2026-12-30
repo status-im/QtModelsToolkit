@@ -1,5 +1,4 @@
-find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Qml Quick Test)
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Qml Quick Test)
+find_package(Qt6 REQUIRED COMPONENTS Qml Quick Test)
 
 add_library(${PROJECT_NAME}TestLib
     src/listmodelwrapper.cpp
@@ -17,10 +16,10 @@ add_library(${PROJECT_NAME}TestLib
 )
 
 target_link_libraries(${PROJECT_NAME}TestLib PUBLIC
-    Qt${QT_VERSION_MAJOR}::Core
-    Qt${QT_VERSION_MAJOR}::Qml
-    Qt${QT_VERSION_MAJOR}::Quick
-    Qt${QT_VERSION_MAJOR}::Test
+    Qt6::Core
+    Qt6::Qml
+    Qt6::Quick
+    Qt6::Test
 )
 
 target_include_directories(${PROJECT_NAME}TestLib PUBLIC include)

@@ -1,5 +1,4 @@
-find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Qml Test)
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Qml Test)
+find_package(Qt6 REQUIRED COMPONENTS Qml Test)
 
 set(SOURCES
   src/aggregator.cpp
@@ -56,7 +55,7 @@ target_include_directories(${PROJECT_NAME} PUBLIC
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
-  Qt${QT_VERSION_MAJOR}::Core
-  Qt${QT_VERSION_MAJOR}::Qml
-  $<$<CONFIG:Debug>:Qt${QT_VERSION_MAJOR}::Test>
+  Qt6::Core
+  Qt6::Qml
+  $<$<CONFIG:Debug>:Qt6::Test>
 )

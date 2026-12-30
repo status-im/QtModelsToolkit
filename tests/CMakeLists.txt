@@ -1,7 +1,9 @@
-find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Qml)
-find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Qml)
+find_package(Qt6 REQUIRED COMPONENTS Qml)
 
 include(FetchContent)
+
+# the pinned SortFilterProxyModel looks for Qt 5 unless told otherwise
+set(QT_VERSION_MAJOR 6)
 
 FetchContent_Declare(
   SortFilterProxyModel
